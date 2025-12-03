@@ -5,6 +5,7 @@ Visualization utilities for displaying matches and motion estimation results.
 import cv2
 import numpy as np
 import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d import Axes3D
 from typing import List, Optional, Dict, Any, Tuple
 from pathlib import Path
 import logging
@@ -206,7 +207,97 @@ def draw_inliers_outliers(
     return vis_img
 
 
-def visualize_motion_result(
+def draw_3d_camera_poses(
+    ax: plt.Axes,
+    translation: np.ndarray,
+    rotation_matrix: np.ndarray,
+    scale: float = 0.3
+):
+    """
+    Draw two camera poses in 3D space showing the transformation.
+    
+    Args:
+        ax: 3D matplotlib axes
+        translation: Translation vector [X, Y, Z]
+        rotation_matrix: 3x3 rotation matrix
+        scale: Scale factor for camera visualization
+    """
+    # Camera 1 (origin) - reference frame
+    origin = np.array([0, 0, 0])
+    
+    # Camera 1 coordinate axes (identity rotation)
+    axes1 = np.eye(3) * scale
+    colors = ['r', 'g', 'b']  # X=red, Y=green, Z=blue
+    labels = ['X₁', 'Y₁', 'Z₁']
+    
+    # Draw Camera 1 axes
+    for i, (color, label) in enumerate(zip(colors, labels)):
+        ax.quiver(origin[0], origin[1], origin[2],
+                 axes1[0, i], axes1[1, i], axes1[2, i],
+                 color=color, arrow_length_ratio=0.3, linewidth=2, alpha=0.8,
+                 label=f'Camera 1 {label}')
+    
+    # Camera 2 position and orientation
+    camera2_pos = translation.flatten()
+    axes2 = (rotation_matrix @ np.eye(3)) * scale
+    
+    # Draw Camera 2 axes
+    labels2 = ['X₂', 'Y₂', 'Z₂']
+    for i, (color, label) in enumerate(zip(colors, labels2)):
+        ax.quiver(camera2_pos[0], camera2_pos[1], camera2_pos[2],
+                 axes2[0, i], axes2[1, i], axes2[2, i],
+                 color=color, arrow_length_ratio=0.3, linewidth=2, alpha=0.6,
+                 linestyle='--', label=f'Camera 2 {label}')
+    
+    # Draw translation vector
+    ax.quiver(origin[0], origin[1], origin[2],
+             camera2_pos[0], camera2_pos[1], camera2_pos[2],
+             color='black', arrow_length_ratio=0.15, linewidth=3,
+             label='Translation')
+    
+    # Draw camera pyramids to represent cameras
+    def draw_camera_pyramid(pos, R, size=0.1, color='cyan', alpha=0.3):
+        # Camera pyramid vertices (in camera frame)
+        pts = np.array([
+            [0, 0, 0],  # apex
+            [-size, -size, size*2],
+            [size, -size, size*2],
+            [size, size, size*2],
+            [-size, size, size*2],
+        ])
+        # Transform to world frame
+        pts = (R @ pts.T).T + pos
+        
+        # Draw pyramid edges
+        edges = [(0, 1), (0, 2), (0, 3), (0, 4), (1, 2), (2, 3), (3, 4), (4, 1)]
+        for edge in edges:
+            points = pts[list(edge)]
+            ax.plot3D(*points.T, color=color, alpha=alpha, linewidth=1.5)
+    
+    draw_camera_pyramid(origin, np.eye(3), color='blue', alpha=0.4)
+    draw_camera_pyramid(camera2_pos, rotation_matrix, color='red', alpha=0.4)
+    
+    # Set labels and title
+    ax.set_xlabel('X', fontsize=10, fontweight='bold')
+    ax.set_ylabel('Y', fontsize=10, fontweight='bold')
+    ax.set_zlabel('Z', fontsize=10, fontweight='bold')
+    ax.set_title('3D Camera Pose Transformation', fontsize=12, fontweight='bold')
+    
+    # Set equal aspect ratio
+    max_range = max(abs(camera2_pos).max(), scale) * 1.5
+    ax.set_xlim([-max_range, max_range])
+    ax.set_ylim([-max_range, max_range])
+    ax.set_zlim([-max_range, max_range])
+    
+    # Add legend
+    ax.legend(loc='upper right', fontsize=8)
+    
+    # Set viewing angle
+    ax.view_init(elev=20, azim=45)
+    ax.grid(True, alpha=0.3)
+
+
+def visualize_motion_dashboard(
     result: Dict[str, Any],
     image1: Optional[np.ndarray] = None,
     image2: Optional[np.ndarray] = None,
@@ -214,7 +305,13 @@ def visualize_motion_result(
     save_path: Optional[str] = None
 ):
     """
-    Visualize motion estimation result with text overlay.
+    Create a comprehensive dashboard visualization of motion estimation results.
+    
+    Shows:
+    - Top: Two images side by side
+    - Middle Left: 3D camera pose visualization
+    - Middle Right: Bar charts for translation and rotation
+    - Bottom: Text summary
     
     Args:
         result: Motion estimation result dictionary
@@ -223,97 +320,198 @@ def visualize_motion_result(
         show: Whether to display the result
         save_path: Optional path to save the visualization
     """
-    fig = plt.figure(figsize=(16, 10))
-    
-    # Display images if provided
-    if image1 is not None and image2 is not None:
-        img1_draw = _prepare_image_for_drawing(image1)
-        img2_draw = _prepare_image_for_drawing(image2)
-        
-        # Create a grid with 2 rows: images on top, text below
-        gs = fig.add_gridspec(2, 2, height_ratios=[3, 1], hspace=0.3)
-        
-        # Image 1
-        ax1 = fig.add_subplot(gs[0, 0])
-        ax1.imshow(img1_draw)
-        ax1.set_title("Image 1", fontsize=14, fontweight='bold')
-        ax1.axis('off')
-        
-        # Image 2
-        ax2 = fig.add_subplot(gs[0, 1])
-        ax2.imshow(img2_draw)
-        ax2.set_title("Image 2", fontsize=14, fontweight='bold')
-        ax2.axis('off')
-        
-        # Add text box with results spanning both columns
-        ax_text = fig.add_subplot(gs[1, :])
-        ax_text.axis('off')
-    
-    # Create text summary
+    # Extract data
     translation = result['translation']
     rotation = result['rotation']
+    rotation_matrix = result['rotation_matrix']
     
     # Convert rotation to degrees
     roll_deg = np.rad2deg(rotation[0])
     pitch_deg = np.rad2deg(rotation[1])
     yaw_deg = np.rad2deg(rotation[2])
     
+    # Create figure with complex layout
+    fig = plt.figure(figsize=(18, 12))
+    gs = fig.add_gridspec(3, 2, height_ratios=[2, 2, 1], hspace=0.35, wspace=0.3)
+    
+    # === TOP ROW: Images ===
+    if image1 is not None and image2 is not None:
+        img1_draw = _prepare_image_for_drawing(image1)
+        img2_draw = _prepare_image_for_drawing(image2)
+        
+        ax_img1 = fig.add_subplot(gs[0, 0])
+        ax_img1.imshow(img1_draw)
+        ax_img1.set_title('Image 1 (Reference)', fontsize=14, fontweight='bold')
+        ax_img1.axis('off')
+        
+        ax_img2 = fig.add_subplot(gs[0, 1])
+        ax_img2.imshow(img2_draw)
+        ax_img2.set_title('Image 2 (Transformed)', fontsize=14, fontweight='bold')
+        ax_img2.axis('off')
+    
+    # === MIDDLE LEFT: 3D Camera Pose ===
+    ax_3d = fig.add_subplot(gs[1, 0], projection='3d')
+    draw_3d_camera_poses(ax_3d, translation, rotation_matrix)
+    
+    # === MIDDLE RIGHT: Bar Charts ===
+    ax_bars = fig.add_subplot(gs[1, 1])
+    
+    # Create bar chart data
+    x_pos = np.arange(6)
+    values = [
+        translation[0], translation[1], translation[2],
+        roll_deg, pitch_deg, yaw_deg
+    ]
+    labels = ['X', 'Y', 'Z', 'Roll', 'Pitch', 'Yaw']
+    colors_bars = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#FFA07A', '#98D8C8', '#F7DC6F']
+    
+    bars = ax_bars.bar(x_pos, values, color=colors_bars, alpha=0.7, edgecolor='black', linewidth=1.5)
+    
+    # Customize bar chart
+    ax_bars.set_xticks(x_pos)
+    ax_bars.set_xticklabels(labels, fontsize=11, fontweight='bold')
+    ax_bars.set_ylabel('Value', fontsize=12, fontweight='bold')
+    ax_bars.set_title('Translation (Relative Scale) & Rotation (Degrees)', fontsize=12, fontweight='bold')
+    ax_bars.axhline(y=0, color='black', linestyle='-', linewidth=0.8)
+    ax_bars.grid(axis='y', alpha=0.3, linestyle='--')
+    
+    # Add value labels on bars
+    for i, (bar, val) in enumerate(zip(bars, values)):
+        height = bar.get_height()
+        ax_bars.text(bar.get_x() + bar.get_width()/2., height,
+                    f'{val:.2f}',
+                    ha='center', va='bottom' if height >= 0 else 'top',
+                    fontsize=10, fontweight='bold')
+    
+    # Add separation line and labels
+    ax_bars.axvline(x=2.5, color='gray', linestyle='--', linewidth=2, alpha=0.5)
+    ax_bars.text(1, ax_bars.get_ylim()[1] * 0.9, 'Translation', 
+                ha='center', fontsize=10, fontweight='bold', 
+                bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.5))
+    ax_bars.text(4, ax_bars.get_ylim()[1] * 0.9, 'Rotation', 
+                ha='center', fontsize=10, fontweight='bold',
+                bbox=dict(boxstyle='round', facecolor='lightcoral', alpha=0.5))
+    
+    # === BOTTOM ROW: Text Summary ===
+    ax_text = fig.add_subplot(gs[2, :])
+    ax_text.axis('off')
+    
     text_lines = [
         "6 DoF Motion Estimation Result",
-        "=" * 40,
+        "=" * 60,
         "",
-        "Translation (relative scale):",
-        f"  X: {translation[0]:8.4f}",
-        f"  Y: {translation[1]:8.4f}",
-        f"  Z: {translation[2]:8.4f}",
+        f"Translation (Relative Scale):  X={translation[0]:8.4f}  Y={translation[1]:8.4f}  Z={translation[2]:8.4f}",
+        f"Rotation (Degrees):  Roll={roll_deg:8.2f}°  Pitch={pitch_deg:8.2f}°  Yaw={yaw_deg:8.2f}°",
         "",
-        "Rotation (degrees):",
-        f"  Roll:  {roll_deg:8.2f}°",
-        f"  Pitch: {pitch_deg:8.2f}°",
-        f"  Yaw:   {yaw_deg:8.2f}°",
+        f"Inliers: {result['num_inliers']}  |  Pose Inliers: {result.get('num_pose_inliers', 'N/A')}  |  "
+        f"Confidence: {result.get('confidence', 0):.1%}  |  Success: {result['success']}",
         "",
-        f"Number of inliers: {result['num_inliers']}",
-        f"Pose inliers: {result.get('num_pose_inliers', 'N/A')}",
-        f"Success: {result['success']}",
+        "Note: Monocular vision has scale ambiguity - translation magnitude is relative, not absolute."
     ]
     
-    if 'confidence' in result:
-        text_lines.append(f"Confidence: {result['confidence']:.2%}")
-    
-    if result.get('scale_ambiguous', False):
-        text_lines.extend([
-            "",
-            "Note: Monocular vision has scale ambiguity.",
-            "Translation magnitude is relative."
-        ])
-    
     text = "\n".join(text_lines)
+    ax_text.text(0.5, 0.5, text, fontsize=11, family='monospace',
+                verticalalignment='center', horizontalalignment='center',
+                bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8, pad=1))
+    
+    # Add main title
+    fig.suptitle('6 DoF Camera Motion Estimation - Complete Analysis', 
+                fontsize=16, fontweight='bold', y=0.98)
     
     # Print to console
     logger.info("\n" + text)
     
-    # Display text if showing
-    if show or save_path:
-        if image1 is not None and image2 is not None:
-            # Display text on the figure with images
-            ax_text.text(0.5, 0.5, text, fontsize=11, family='monospace',
-                        verticalalignment='center', horizontalalignment='center',
-                        bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))
-        else:
-            # Create text-only figure
-            fig, ax = plt.subplots(figsize=(10, 6))
-            ax.text(0.1, 0.5, text, fontsize=12, family='monospace',
-                   verticalalignment='center')
-            ax.axis('off')
-    
+    # Save and show
     if save_path:
         plt.savefig(save_path, bbox_inches='tight', dpi=150)
-        logger.info(f"Saved result visualization to: {save_path}")
+        logger.info(f"Saved dashboard visualization to: {save_path}")
     
     if show:
         plt.show()
     else:
         plt.close()
+
+
+def visualize_motion_result(
+    result: Dict[str, Any],
+    image1: Optional[np.ndarray] = None,
+    image2: Optional[np.ndarray] = None,
+    show: bool = True,
+    save_path: Optional[str] = None
+):
+    """
+    Visualize motion estimation result.
+    Uses comprehensive dashboard when images are provided.
+    
+    Args:
+        result: Motion estimation result dictionary
+        image1: Optional first image for display
+        image2: Optional second image for display
+        show: Whether to display the result
+        save_path: Optional path to save the visualization
+    """
+    # Use comprehensive dashboard if images are provided
+    if image1 is not None and image2 is not None:
+        visualize_motion_dashboard(result, image1, image2, show, save_path)
+    else:
+        # Text-only display
+        translation = result['translation']
+        rotation = result['rotation']
+        
+        # Convert rotation to degrees
+        roll_deg = np.rad2deg(rotation[0])
+        pitch_deg = np.rad2deg(rotation[1])
+        yaw_deg = np.rad2deg(rotation[2])
+        
+        text_lines = [
+            "6 DoF Motion Estimation Result",
+            "=" * 40,
+            "",
+            "Translation (relative scale):",
+            f"  X: {translation[0]:8.4f}",
+            f"  Y: {translation[1]:8.4f}",
+            f"  Z: {translation[2]:8.4f}",
+            "",
+            "Rotation (degrees):",
+            f"  Roll:  {roll_deg:8.2f}°",
+            f"  Pitch: {pitch_deg:8.2f}°",
+            f"  Yaw:   {yaw_deg:8.2f}°",
+            "",
+            f"Number of inliers: {result['num_inliers']}",
+            f"Pose inliers: {result.get('num_pose_inliers', 'N/A')}",
+            f"Success: {result['success']}",
+        ]
+        
+        if 'confidence' in result:
+            text_lines.append(f"Confidence: {result['confidence']:.2%}")
+        
+        if result.get('scale_ambiguous', False):
+            text_lines.extend([
+                "",
+                "Note: Monocular vision has scale ambiguity.",
+                "Translation magnitude is relative."
+            ])
+        
+        text = "\n".join(text_lines)
+        
+        # Print to console
+        logger.info("\n" + text)
+        
+        # Create text-only figure
+        if show or save_path:
+            fig, ax = plt.subplots(figsize=(10, 6))
+            ax.text(0.1, 0.5, text, fontsize=12, family='monospace',
+                   verticalalignment='center')
+            ax.axis('off')
+            
+            if save_path:
+                plt.savefig(save_path, bbox_inches='tight', dpi=150)
+                logger.info(f"Saved result visualization to: {save_path}")
+            
+            if show:
+                plt.show()
+            else:
+                plt.close()
 
 
 def create_results_summary(
