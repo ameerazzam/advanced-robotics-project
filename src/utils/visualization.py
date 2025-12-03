@@ -278,10 +278,10 @@ def draw_3d_camera_poses(
     draw_camera_pyramid(camera2_pos, rotation_matrix, color='red', alpha=0.4)
     
     # Set labels and title
-    ax.set_xlabel('X', fontsize=10, fontweight='bold')
-    ax.set_ylabel('Y', fontsize=10, fontweight='bold')
-    ax.set_zlabel('Z', fontsize=10, fontweight='bold')
-    ax.set_title('3D Camera Pose Transformation', fontsize=12, fontweight='bold')
+    ax.set_xlabel('X (relative scale)', fontsize=10, fontweight='bold')
+    ax.set_ylabel('Y (relative scale)', fontsize=10, fontweight='bold')
+    ax.set_zlabel('Z (relative scale)', fontsize=10, fontweight='bold')
+    ax.set_title('3D Camera Pose Transformation\n(Translation scale is relative, NOT cm/m)', fontsize=12, fontweight='bold')
     
     # Set equal aspect ratio
     max_range = max(abs(camera2_pos).max(), scale) * 1.5
@@ -362,7 +362,7 @@ def visualize_motion_dashboard(
         translation[0], translation[1], translation[2],
         roll_deg, pitch_deg, yaw_deg
     ]
-    labels = ['X', 'Y', 'Z', 'Roll', 'Pitch', 'Yaw']
+    labels = ['X\n(rel)', 'Y\n(rel)', 'Z\n(rel)', 'Roll\n(°)', 'Pitch\n(°)', 'Yaw\n(°)']
     colors_bars = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#FFA07A', '#98D8C8', '#F7DC6F']
     
     bars = ax_bars.bar(x_pos, values, color=colors_bars, alpha=0.7, edgecolor='black', linewidth=1.5)
@@ -370,16 +370,19 @@ def visualize_motion_dashboard(
     # Customize bar chart
     ax_bars.set_xticks(x_pos)
     ax_bars.set_xticklabels(labels, fontsize=11, fontweight='bold')
-    ax_bars.set_ylabel('Value', fontsize=12, fontweight='bold')
-    ax_bars.set_title('Translation (Relative Scale) & Rotation (Degrees)', fontsize=12, fontweight='bold')
+    ax_bars.set_ylabel('Value (relative scale / degrees)', fontsize=12, fontweight='bold')
+    ax_bars.set_title('Translation (Relative Scale - NOT cm/m) & Rotation (Degrees)', fontsize=12, fontweight='bold')
     ax_bars.axhline(y=0, color='black', linestyle='-', linewidth=0.8)
     ax_bars.grid(axis='y', alpha=0.3, linestyle='--')
     
-    # Add value labels on bars
-    for i, (bar, val) in enumerate(zip(bars, values)):
+    # Add value labels on bars with units
+    # Translation values are relative (no physical unit), rotation is in degrees
+    unit_labels = ['', '', '', '°', '°', '°']  # No unit suffix for translation (it's relative)
+    for i, (bar, val, unit_label) in enumerate(zip(bars, values, unit_labels)):
         height = bar.get_height()
+        label_text = f'{val:.2f}{unit_label}' if unit_label else f'{val:.2f}'
         ax_bars.text(bar.get_x() + bar.get_width()/2., height,
-                    f'{val:.2f}',
+                    label_text,
                     ha='center', va='bottom' if height >= 0 else 'top',
                     fontsize=10, fontweight='bold')
     
@@ -400,13 +403,17 @@ def visualize_motion_dashboard(
         "6 DoF Motion Estimation Result",
         "=" * 60,
         "",
-        f"Translation (Relative Scale):  X={translation[0]:8.4f}  Y={translation[1]:8.4f}  Z={translation[2]:8.4f}",
-        f"Rotation (Degrees):  Roll={roll_deg:8.2f}°  Pitch={pitch_deg:8.2f}°  Yaw={yaw_deg:8.2f}°",
+        f"Translation (relative scale):  X={translation[0]:8.4f}  Y={translation[1]:8.4f}  Z={translation[2]:8.4f}",
+        f"Rotation:  Roll={roll_deg:8.2f}°  Pitch={pitch_deg:8.2f}°  Yaw={yaw_deg:8.2f}°",
         "",
         f"Inliers: {result['num_inliers']}  |  Pose Inliers: {result.get('num_pose_inliers', 'N/A')}  |  "
         f"Confidence: {result.get('confidence', 0):.1%}  |  Success: {result['success']}",
         "",
-        "Note: Monocular vision has scale ambiguity - translation magnitude is relative, not absolute."
+        "IMPORTANT: Translation scale is UNKNOWN (not cm, m, or any physical unit).",
+        "           Values are RELATIVE - direction is correct, but magnitude is ambiguous.",
+        "           To get absolute scale (cm/m), you need: known object size, stereo, or IMU.",
+        "",
+        "Rotation values are in degrees (°) and are accurate."
     ]
     
     text = "\n".join(text_lines)
@@ -467,12 +474,12 @@ def visualize_motion_result(
             "6 DoF Motion Estimation Result",
             "=" * 40,
             "",
-            "Translation (relative scale):",
+            "Translation (relative scale - NOT cm/m):",
             f"  X: {translation[0]:8.4f}",
             f"  Y: {translation[1]:8.4f}",
             f"  Z: {translation[2]:8.4f}",
             "",
-            "Rotation (degrees):",
+            "Rotation:",
             f"  Roll:  {roll_deg:8.2f}°",
             f"  Pitch: {pitch_deg:8.2f}°",
             f"  Yaw:   {yaw_deg:8.2f}°",
@@ -488,8 +495,10 @@ def visualize_motion_result(
         if result.get('scale_ambiguous', False):
             text_lines.extend([
                 "",
-                "Note: Monocular vision has scale ambiguity.",
-                "Translation magnitude is relative."
+                "⚠️  SCALE AMBIGUITY: Translation values are RELATIVE, not absolute.",
+                "   They are NOT in cm, m, or any physical unit.",
+                "   Direction is correct, but magnitude is unknown.",
+                "   For absolute scale, need: known object size, stereo, or IMU."
             ])
         
         text = "\n".join(text_lines)
@@ -535,15 +544,15 @@ def create_results_summary(
 6 DoF Camera Motion Estimation Results
 {'=' * 50}
 
-Translation (relative scale):
-  X: {translation[0]:10.6f}
-  Y: {translation[1]:10.6f}
-  Z: {translation[2]:10.6f}
+Translation (RELATIVE SCALE - NOT cm/m):
+  X: {translation[0]:10.6f}  (relative, scale unknown)
+  Y: {translation[1]:10.6f}  (relative, scale unknown)
+  Z: {translation[2]:10.6f}  (relative, scale unknown)
 
 Rotation (radians):
-  Roll:  {rotation[0]:10.6f}
-  Pitch: {rotation[1]:10.6f}
-  Yaw:   {rotation[2]:10.6f}
+  Roll:  {rotation[0]:10.6f} rad
+  Pitch: {rotation[1]:10.6f} rad
+  Yaw:   {rotation[2]:10.6f} rad
 
 Rotation (degrees):
   Roll:  {np.rad2deg(rotation[0]):10.2f}°
@@ -556,8 +565,16 @@ Statistics:
   Success: {result['success']}
   Confidence: {result.get('confidence', 'N/A')}
 
-Note: Monocular vision has scale ambiguity.
-      Translation magnitude is relative.
+⚠️  IMPORTANT: Translation values are RELATIVE, not absolute physical units.
+   They are NOT in centimeters, meters, or any known unit.
+   The direction of movement is correct, but the magnitude scale is unknown.
+   
+   To determine absolute scale (cm/m), you need:
+   - Known object size in the scene
+   - Stereo camera setup
+   - Additional sensors (IMU, GPS, etc.)
+   
+   Rotation values are accurate and in degrees (°) or radians (rad).
 """
     
     if output_path:

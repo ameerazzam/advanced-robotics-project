@@ -17,6 +17,11 @@ class MotionEstimator:
     """
     Estimates 6 degrees of freedom (6 DoF) camera motion between two images.
     Computes translation (X, Y, Z) and rotation (roll, pitch, yaw).
+    
+    Coordinate System:
+    Uses standard robotics convention (X-forward, Y-left, Z-up).
+    Internally converts from OpenCV's coordinate system (X-right, Y-down, Z-forward)
+    to standard robotics convention for the output.
     """
     
     def __init__(
@@ -39,6 +44,26 @@ class MotionEstimator:
         
         logger.info("Initialized motion estimator")
     
+    def _opencv_to_robotics_transform(self) -> np.ndarray:
+        """
+        Get the coordinate transformation matrix from OpenCV to standard robotics convention.
+        
+        OpenCV convention: X-right, Y-down, Z-forward
+        Standard robotics convention: X-forward, Y-left, Z-up
+        
+        Returns:
+            3x3 transformation matrix
+        """
+        # Transformation matrix: OpenCV -> Standard Robotics
+        # [Standard X]   [0  0  1] [OpenCV X]
+        # [Standard Y] = [-1 0  0] [OpenCV Y]
+        # [Standard Z]   [0 -1  0] [OpenCV Z]
+        return np.array([
+            [0, 0, 1],   # OpenCV Z -> Standard X (forward)
+            [-1, 0, 0],  # OpenCV X -> Standard Y (left, negated)
+            [0, -1, 0]   # OpenCV Y -> Standard Z (up, negated)
+        ], dtype=np.float64)
+    
     def estimate(
         self,
         points1: np.ndarray,
@@ -48,6 +73,11 @@ class MotionEstimator:
         """
         Estimate 6 DoF motion from matched points.
         
+        Returns poses in standard robotics coordinate convention:
+        - X: forward
+        - Y: left
+        - Z: up
+        
         Args:
             points1: Matched points from first image (Nx2)
             points2: Matched points from second image (Nx2)
@@ -55,9 +85,9 @@ class MotionEstimator:
             
         Returns:
             Dictionary containing:
-            - translation: 3D translation vector [X, Y, Z]
+            - translation: 3D translation vector [X, Y, Z] in standard robotics convention
             - rotation: Euler angles [roll, pitch, yaw] in radians
-            - rotation_matrix: 3x3 rotation matrix
+            - rotation_matrix: 3x3 rotation matrix in standard robotics convention
             - num_inliers: Number of inliers after RANSAC
             - success: Whether estimation succeeded
             - scale_ambiguous: Note about scale ambiguity in monocular vision
@@ -85,7 +115,37 @@ class MotionEstimator:
             f"Estimating motion from {len(points1)} point correspondences"
         )
         
+        # Check if points are identical (handles identical images case)
+        # If all point correspondences are identical, there's no motion
+        point_differences = np.linalg.norm(points1 - points2, axis=1)
+        max_point_diff = np.max(point_differences)
+        mean_point_diff = np.mean(point_differences)
+        
+        # If all points are within 0.1 pixels, treat as identical images
+        if max_point_diff < 0.1:
+            logger.info(
+                f"Detected identical images (max point difference: {max_point_diff:.6f} pixels). "
+                f"Returning identity pose."
+            )
+            return {
+                'translation': np.zeros(3),
+                'rotation': np.zeros(3),
+                'rotation_matrix': np.eye(3),
+                'essential_matrix': None,
+                'num_inliers': len(points1),
+                'num_pose_inliers': len(points1),
+                'success': True,
+                'scale_ambiguous': True,
+                'K': K
+            }
+        
         # Compute Essential Matrix with RANSAC
+        num_input_points = len(points1)
+        logger.info(
+            f"Computing Essential matrix from {num_input_points} matched points "
+            f"(need at least 8 inliers after RANSAC)"
+        )
+        
         E, mask = cv2.findEssentialMat(
             points1,
             points2,
@@ -101,23 +161,61 @@ class MotionEstimator:
         
         # Count inliers
         num_inliers = int(np.sum(mask))
+        inlier_ratio = num_inliers / num_input_points * 100 if num_input_points > 0 else 0
         logger.info(
             f"Essential matrix computed with {num_inliers} inliers "
-            f"({num_inliers / len(points1) * 100:.1f}% of points)"
+            f"({inlier_ratio:.1f}% of {num_input_points} input points)"
         )
         
         if num_inliers < 8:
-            logger.error(f"Too few inliers: {num_inliers} < 8")
+            logger.error(
+                f"Too few inliers: {num_inliers} < 8 (required for Essential matrix).\n"
+                f"  Input matches: {num_input_points}\n"
+                f"  Inlier ratio: {inlier_ratio:.1f}%\n"
+                f"  RANSAC threshold: {self.ransac_threshold}\n"
+                f"  Suggestions:\n"
+                f"    - Images may be too different (not enough overlap)\n"
+                f"    - Try increasing max_features (currently may be too low)\n"
+                f"    - Try relaxing RANSAC threshold (currently {self.ransac_threshold})\n"
+                f"    - Check image quality and ensure sufficient texture/features"
+            )
             return self._create_failed_result()
         
         # Recover pose (R and t) from Essential matrix
-        num_points, R, t, pose_mask = cv2.recoverPose(
+        # Note: cv2.recoverPose returns pose in OpenCV coordinate system
+        num_points, R_opencv, t_opencv, pose_mask = cv2.recoverPose(
             E, points1, points2, K, mask=mask
         )
         
         logger.info(
             f"Recovered pose with {num_points} points passing cheirality check"
         )
+        
+        # Transform from OpenCV coordinate system to standard robotics convention
+        R_transform = self._opencv_to_robotics_transform()
+        
+        # Transform rotation matrix: R_robotics = R_transform @ R_opencv @ R_transform.T
+        R = R_transform @ R_opencv @ R_transform.T
+        
+        # Transform translation vector: t_robotics = R_transform @ t_opencv
+        t = R_transform @ t_opencv
+        
+        # Check for near-zero motion (handles identical images case)
+        # If rotation is very close to identity and translation is very small, treat as no motion
+        rotation_angle = np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))
+        translation_magnitude = np.linalg.norm(t)
+        
+        # Thresholds: 0.1 degrees rotation and 0.001 relative translation
+        rotation_threshold = np.deg2rad(0.1)  # ~0.1 degrees
+        translation_threshold = 0.001
+        
+        if rotation_angle < rotation_threshold and translation_magnitude < translation_threshold:
+            logger.info(
+                f"Detected near-zero motion (rotation: {np.rad2deg(rotation_angle):.4f}°, "
+                f"translation: {translation_magnitude:.6f}). Returning identity pose."
+            )
+            R = np.eye(3)
+            t = np.zeros((3, 1))
         
         # Convert rotation matrix to Euler angles
         roll, pitch, yaw = self._rotation_matrix_to_euler_angles(R)
@@ -279,13 +377,15 @@ def estimate_motion(
     """
     Convenience function to estimate 6 DoF motion.
     
+    Returns poses in standard robotics coordinate convention (X-forward, Y-left, Z-up).
+    
     Args:
         points1: Matched points from first image (Nx2)
         points2: Matched points from second image (Nx2)
         K: Camera intrinsic matrix (3x3)
         
     Returns:
-        Dictionary with motion estimation results
+        Dictionary with motion estimation results in standard robotics coordinate convention
     """
     estimator = MotionEstimator()
     return estimator.estimate(points1, points2, K)

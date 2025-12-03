@@ -143,15 +143,31 @@ class MotionEstimationPipeline:
             if len(kp1) == 0 or len(kp2) == 0:
                 raise ValueError("No features detected in one or both images")
             
+            logger.info(
+                f"Features extracted: Image 1: {len(kp1)}, Image 2: {len(kp2)}"
+            )
+            
             # Stage 3: Match features
             logger.info("Stage 3: Matching features...")
             matches, points1, points2 = self.feature_matcher.match(
                 desc1, desc2, kp1, kp2
             )
             
+            logger.info(
+                f"Feature matching: {len(matches)} matches found "
+                f"(from {len(kp1)} and {len(kp2)} features)"
+            )
+            
             if len(matches) < 8:
                 raise ValueError(
-                    f"Insufficient matches ({len(matches)} < 8) for motion estimation"
+                    f"Insufficient matches ({len(matches)} < 8) for motion estimation.\n"
+                    f"  Features in image 1: {len(kp1)}\n"
+                    f"  Features in image 2: {len(kp2)}\n"
+                    f"  Suggestions:\n"
+                    f"    - Images may be too different (not enough overlap)\n"
+                    f"    - Try increasing max_features (currently {self.feature_extractor.max_features})\n"
+                    f"    - Try different feature extractor (SIFT vs ORB)\n"
+                    f"    - Check image quality and ensure sufficient texture"
                 )
             
             # Stage 4: Estimate motion

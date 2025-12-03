@@ -119,6 +119,12 @@ def main():
         default=1.2,
         help='Focal length estimation factor (default: 1.2)'
     )
+    parser.add_argument(
+        '--ransac-threshold',
+        type=float,
+        default=None,
+        help='RANSAC threshold for Essential matrix (default: 1.0, higher = more lenient)'
+    )
     
     args = parser.parse_args()
     
@@ -144,12 +150,19 @@ def main():
     logger.info(f"  Matcher: {args.matcher.upper()}")
     logger.info(f"  Max features: {args.max_features}")
     
+    # Prepare motion estimator parameters if RANSAC threshold is specified
+    motion_estimator_params = {}
+    if args.ransac_threshold is not None:
+        motion_estimator_params['ransac_threshold'] = args.ransac_threshold
+        logger.info(f"  RANSAC threshold: {args.ransac_threshold}")
+    
     pipeline = MotionEstimationPipeline(
         feature_extractor=args.feature,
         matcher_type=args.matcher,
         max_features=args.max_features,
         focal_length_factor=args.focal_factor,
-        grayscale=False
+        grayscale=False,
+        motion_estimator_params=motion_estimator_params
     )
     
     print(f"\nPipeline configuration:")
