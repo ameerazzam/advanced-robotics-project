@@ -306,8 +306,12 @@ class MotionEstimationPipeline:
                 frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 
                 if prev_frame is not None:
+                    # frame_count is 1-based, convert to 0-based for frame indices
+                    current_frame_idx = frame_count - 1
+                    prev_frame_idx = current_frame_idx - (frame_skip + 1)
+                    
                     logger.info(
-                        f"\nProcessing frames {frame_count - frame_skip - 1} -> {frame_count}"
+                        f"\nProcessing frame pair: {prev_frame_idx} -> {current_frame_idx}"
                     )
                     
                     result = self.estimate_motion(
@@ -316,7 +320,9 @@ class MotionEstimationPipeline:
                         visualize=visualize
                     )
                     
-                    result['frame_index'] = frame_count
+                    # Store 0-based frame index of the current (target) frame
+                    result['frame_index'] = current_frame_idx
+                    result['prev_frame_index'] = prev_frame_idx
                     results.append(result)
                     
                     processed_count += 1

@@ -115,11 +115,12 @@ class MotionEstimator:
             f"Estimating motion from {len(points1)} point correspondences"
         )
         
-        # Check if points are identical (handles identical images case)
-        # If all point correspondences are identical, there's no motion
+        # Check if points are identical or have insufficient motion
+        # If point correspondences barely moved, Essential matrix estimation is unreliable
         point_differences = np.linalg.norm(points1 - points2, axis=1)
         max_point_diff = np.max(point_differences)
         mean_point_diff = np.mean(point_differences)
+        median_point_diff = np.median(point_differences)
         
         # If all points are within 0.1 pixels, treat as identical images
         if max_point_diff < 0.1:
@@ -131,6 +132,8 @@ class MotionEstimator:
                 'translation': np.zeros(3),
                 'rotation': np.zeros(3),
                 'rotation_matrix': np.eye(3),
+                'rotation_matrix_opencv': np.eye(3),
+                'translation_opencv': np.zeros(3),
                 'essential_matrix': None,
                 'num_inliers': len(points1),
                 'num_pose_inliers': len(points1),
@@ -138,6 +141,26 @@ class MotionEstimator:
                 'scale_ambiguous': True,
                 'K': K
             }
+        
+        # Log motion statistics for debugging
+        logger.debug(
+            f"Point motion: median={median_point_diff:.2f}px, "
+            f"mean={mean_point_diff:.2f}px, max={max_point_diff:.2f}px"
+        )
+        
+        # MINIMUM MOTION CHECK: If median point displacement is too small,
+        # Essential matrix estimation becomes numerically unstable.
+        # This commonly happens with high-fps video where consecutive frames are very similar.
+        MIN_MEDIAN_MOTION_PIXELS = 2.0
+        if median_point_diff < MIN_MEDIAN_MOTION_PIXELS:
+            logger.warning(
+                f"Insufficient motion between frames: median displacement = {median_point_diff:.2f} pixels "
+                f"(need at least {MIN_MEDIAN_MOTION_PIXELS}). Skipping this frame pair."
+            )
+            result = self._create_failed_result()
+            result['num_inliers'] = len(points1)
+            result['skip_reason'] = 'insufficient_motion'
+            return result
         
         # Compute Essential Matrix with RANSAC
         num_input_points = len(points1)
@@ -191,6 +214,29 @@ class MotionEstimator:
             f"Recovered pose with {num_points} points passing cheirality check"
         )
         
+        # QUALITY CHECK: Require minimum pose inliers for reliable estimation
+        # If too few points pass cheirality check, the pose is unreliable
+        # Use adaptive threshold: at least 10% of inliers, minimum 20 points
+        MIN_POSE_INLIERS_RATIO = 0.10  # At least 10% of inliers should pass cheirality
+        MIN_POSE_INLIERS_ABSOLUTE = 20  # Absolute minimum
+        
+        min_required = max(MIN_POSE_INLIERS_ABSOLUTE, int(num_inliers * MIN_POSE_INLIERS_RATIO))
+        
+        if num_points < min_required:
+            logger.warning(
+                f"Unreliable pose: only {num_points} points passed cheirality check "
+                f"(need at least {min_required}, which is {MIN_POSE_INLIERS_RATIO*100:.0f}% of {num_inliers} inliers). "
+                f"Marking as failed."
+            )
+            result = self._create_failed_result()
+            result['num_inliers'] = num_inliers
+            result['num_pose_inliers'] = num_points
+            return result
+        
+        # Store OpenCV convention pose (before transformation)
+        R_opencv_3x3 = R_opencv.copy()
+        t_opencv_3x1 = t_opencv.copy()
+        
         # Transform from OpenCV coordinate system to standard robotics convention
         R_transform = self._opencv_to_robotics_transform()
         
@@ -216,15 +262,20 @@ class MotionEstimator:
             )
             R = np.eye(3)
             t = np.zeros((3, 1))
+            # Also set OpenCV pose to identity for consistency
+            R_opencv_3x3 = np.eye(3)
+            t_opencv_3x1 = np.zeros((3, 1))
         
         # Convert rotation matrix to Euler angles
         roll, pitch, yaw = self._rotation_matrix_to_euler_angles(R)
         
         # Create result
         result = {
-            'translation': t.flatten(),  # 3D vector
+            'translation': t.flatten(),  # 3D vector (robotics convention)
             'rotation': np.array([roll, pitch, yaw]),  # Euler angles in radians
-            'rotation_matrix': R,  # 3x3 matrix
+            'rotation_matrix': R,  # 3x3 matrix (robotics convention)
+            'rotation_matrix_opencv': R_opencv_3x3,  # 3x3 matrix (OpenCV convention)
+            'translation_opencv': t_opencv_3x1.flatten(),  # 3D vector (OpenCV convention)
             'essential_matrix': E,  # 3x3 matrix
             'num_inliers': num_inliers,
             'num_pose_inliers': num_points,
@@ -321,6 +372,8 @@ class MotionEstimator:
             'translation': np.zeros(3),
             'rotation': np.zeros(3),
             'rotation_matrix': np.eye(3),
+            'rotation_matrix_opencv': np.eye(3),
+            'translation_opencv': np.zeros(3),
             'essential_matrix': None,
             'num_inliers': 0,
             'num_pose_inliers': 0,
