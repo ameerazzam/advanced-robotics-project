@@ -151,7 +151,9 @@ class MotionEstimator:
         # MINIMUM MOTION CHECK: If median point displacement is too small,
         # Essential matrix estimation becomes numerically unstable.
         # This commonly happens with high-fps video where consecutive frames are very similar.
-        MIN_MEDIAN_MOTION_PIXELS = 2.0
+        # NOTE: Lower values = more frames accepted (but may be noisier)
+        # Try: 2.0 (strict), 1.0 (medium), 0.5 (permissive)
+        MIN_MEDIAN_MOTION_PIXELS = 1.0  # Relaxed from 2.0 to accept more frames
         if median_point_diff < MIN_MEDIAN_MOTION_PIXELS:
             logger.warning(
                 f"Insufficient motion between frames: median displacement = {median_point_diff:.2f} pixels "
@@ -216,9 +218,11 @@ class MotionEstimator:
         
         # QUALITY CHECK: Require minimum pose inliers for reliable estimation
         # If too few points pass cheirality check, the pose is unreliable
-        # Use adaptive threshold: at least 10% of inliers, minimum 20 points
-        MIN_POSE_INLIERS_RATIO = 0.10  # At least 10% of inliers should pass cheirality
-        MIN_POSE_INLIERS_ABSOLUTE = 20  # Absolute minimum
+        # Use adaptive threshold: at least X% of inliers, minimum Y points
+        # NOTE: Lower values = more poses accepted (but may have drift)
+        # Try: RATIO 0.10 (strict), 0.05 (medium) | ABSOLUTE 20 (strict), 10 (medium), 8 (permissive)
+        MIN_POSE_INLIERS_RATIO = 0.05  # Very permissive
+        MIN_POSE_INLIERS_ABSOLUTE = 5   # Very permissive - accept weak poses
         
         min_required = max(MIN_POSE_INLIERS_ABSOLUTE, int(num_inliers * MIN_POSE_INLIERS_RATIO))
         

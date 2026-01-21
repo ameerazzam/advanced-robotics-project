@@ -309,6 +309,103 @@ class TrajectoryBuilder:
     def num_points(self) -> int:
         """Number of trajectory points."""
         return len(self._trajectory_points)
+    
+    def smooth_trajectory(self, window_size: int = 5) -> None:
+        """
+        Apply moving average smoothing to reduce trajectory noise.
+        
+        This is a key post-processing step for visual odometry that helps
+        reduce jitter caused by noisy pose estimates.
+        
+        Args:
+            window_size: Size of the smoothing window (odd number recommended).
+                        Larger = smoother but may lose fine details.
+                        Try: 3 (light), 5 (medium), 7 (heavy)
+        """
+        if len(self._trajectory_points) < window_size:
+            logger.warning(f"Not enough points ({len(self._trajectory_points)}) for smoothing (window={window_size})")
+            return
+        
+        # Extract coordinates from successful points only
+        xs = np.array([p.x for p in self._trajectory_points])
+        ys = np.array([p.y for p in self._trajectory_points])
+        zs = np.array([p.z for p in self._trajectory_points])
+        
+        # Apply moving average (simple convolution)
+        kernel = np.ones(window_size) / window_size
+        
+        # Pad to handle edges (use 'same' mode with reflect padding)
+        pad = window_size // 2
+        xs_padded = np.pad(xs, pad, mode='reflect')
+        ys_padded = np.pad(ys, pad, mode='reflect')
+        zs_padded = np.pad(zs, pad, mode='reflect')
+        
+        xs_smooth = np.convolve(xs_padded, kernel, mode='valid')
+        ys_smooth = np.convolve(ys_padded, kernel, mode='valid')
+        zs_smooth = np.convolve(zs_padded, kernel, mode='valid')
+        
+        # Update trajectory points with smoothed values
+        for i, point in enumerate(self._trajectory_points):
+            point.x = xs_smooth[i]
+            point.y = ys_smooth[i]
+            point.z = zs_smooth[i]
+        
+        logger.info(f"Applied moving average smoothing with window_size={window_size}")
+    
+    def remove_outliers(self, threshold_std: float = 2.5) -> int:
+        """
+        Remove outlier trajectory jumps that are likely pose estimation errors.
+        
+        Detects sudden jumps in position that exceed threshold_std standard
+        deviations from the mean step size.
+        
+        Args:
+            threshold_std: Number of standard deviations to consider as outlier.
+                          Try: 2.0 (aggressive), 2.5 (medium), 3.0 (conservative)
+        
+        Returns:
+            Number of outliers detected and interpolated
+        """
+        if len(self._trajectory_points) < 3:
+            return 0
+        
+        # Calculate step sizes
+        steps = []
+        for i in range(1, len(self._trajectory_points)):
+            p1 = self._trajectory_points[i-1]
+            p2 = self._trajectory_points[i]
+            step = np.sqrt((p2.x - p1.x)**2 + (p2.y - p1.y)**2 + (p2.z - p1.z)**2)
+            steps.append(step)
+        
+        steps = np.array(steps)
+        mean_step = np.mean(steps)
+        std_step = np.std(steps)
+        
+        if std_step < 1e-10:
+            return 0
+        
+        # Find outliers
+        threshold = mean_step + threshold_std * std_step
+        outlier_count = 0
+        
+        for i in range(1, len(self._trajectory_points) - 1):
+            if steps[i-1] > threshold:
+                # Interpolate this point from neighbors
+                p_prev = self._trajectory_points[i-1]
+                p_next = self._trajectory_points[i+1]
+                p_curr = self._trajectory_points[i]
+                
+                p_curr.x = (p_prev.x + p_next.x) / 2
+                p_curr.y = (p_prev.y + p_next.y) / 2
+                p_curr.z = (p_prev.z + p_next.z) / 2
+                
+                outlier_count += 1
+                logger.debug(f"Interpolated outlier at frame {p_curr.frame_index}")
+        
+        if outlier_count > 0:
+            logger.info(f"Removed {outlier_count} outlier jumps (threshold={threshold:.2f})")
+        
+        return outlier_count
 
 
 def save_trajectory_csv(

@@ -28,8 +28,8 @@ class FeatureMatcher:
     def __init__(
         self,
         matcher_type: str = "flann",
-        ratio_threshold: float = 0.75,
-        ransac_reproj_threshold: float = 3.0,
+        ratio_threshold: float = 0.7,  # Tightened from 0.75 for better matches
+        ransac_reproj_threshold: float = 2.0,  # Tightened from 3.0 for stricter filtering
         ransac_confidence: float = 0.99,
         **kwargs
     ):

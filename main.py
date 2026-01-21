@@ -310,6 +310,15 @@ def run_video_mode(args) -> int:
                 confidence=confidence
             )
         
+        # Apply post-processing if requested
+        if args.remove_outliers > 0:
+            outliers_removed = trajectory.remove_outliers(threshold_std=args.remove_outliers)
+            logger.info(f"Removed {outliers_removed} outlier jumps")
+        
+        if args.smooth > 0:
+            trajectory.smooth_trajectory(window_size=args.smooth)
+            logger.info(f"Applied smoothing with window_size={args.smooth}")
+        
         # Get statistics
         stats = trajectory.get_statistics()
         
@@ -458,6 +467,25 @@ Examples:
         type=str,
         default=None,
         help='Path to save trajectory plot PNG (video mode)'
+    )
+    
+    # Post-processing options (video mode)
+    parser.add_argument(
+        '--smooth',
+        type=int,
+        default=0,
+        metavar='N',
+        help='Apply moving average smoothing with window size N (video mode). '
+             'Try: 3 (light), 5 (medium), 7 (heavy). 0 = disabled (default)'
+    )
+    
+    parser.add_argument(
+        '--remove_outliers',
+        type=float,
+        default=0.0,
+        metavar='STD',
+        help='Remove trajectory outliers exceeding STD standard deviations (video mode). '
+             'Try: 2.0 (aggressive), 2.5 (medium), 3.0 (conservative). 0 = disabled (default)'
     )
     
     args = parser.parse_args()

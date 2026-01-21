@@ -421,18 +421,19 @@ def plot_trajectory_combined(
 def plot_trajectory_full(
     trajectory_data: List[dict],
     robotics_axes: bool = False,
-    title: str = "Camera Trajectory Analysis",
+    title: str = "Camera 6DOF Trajectory Analysis",
     save_path: Optional[str] = None,
     show: bool = False,
-    figsize: Tuple[int, int] = (20, 14)
+    figsize: Tuple[int, int] = (16, 12)
 ) -> Figure:
     """
-    Create a comprehensive plot with multiple 2D views, 3D trajectory, and X,Y,Z time series.
+    Create a professional trajectory visualization matching ArUco-style output.
     
-    Layout (3 rows x 4 cols):
-    - Row 1: 2D (L/R vs Up/Down), 2D (L/R vs Fwd/Back), 3D main view, 3D top view
-    - Row 2: 2D (Fwd/Back vs Up/Down), empty/stats, 3D front view, 3D side view
-    - Row 3: X time series, Y time series, Z time series, (combined or stats)
+    Layout (2x2 grid like ArUco tracker):
+    - Top left: 3D Trajectory with direction indicators
+    - Top right: Position vs Frame (X, Y, Z)
+    - Bottom left: Top-Down View (XY or appropriate plane)
+    - Bottom right: Side View or Statistics
     
     Args:
         trajectory_data: List of dicts with 'frame_index', 'x', 'y', 'z', 'success'
@@ -467,181 +468,194 @@ def plot_trajectory_full(
     x_success = x_coords[successful_mask]
     y_success = y_coords[successful_mask]
     z_success = z_coords[successful_mask]
+    frames_success = frames[successful_mask]
     
-    # Create figure with 3x4 grid
-    fig = plt.figure(figsize=figsize)
+    if len(x_success) == 0:
+        logger.warning("No successful trajectory points to plot")
+        fig, ax = plt.subplots(figsize=figsize)
+        ax.text(0.5, 0.5, f"No successful poses\n({num_failed} failed)", 
+                ha='center', va='center', transform=ax.transAxes, fontsize=14)
+        return fig
     
-    # Row 1: 2D views and 3D main
-    ax_2d_lr_ud = fig.add_subplot(3, 4, 1)      # Left/Right vs Up/Down
-    ax_2d_lr_fb = fig.add_subplot(3, 4, 2)      # Left/Right vs Forward/Back
-    ax_3d_main = fig.add_subplot(3, 4, 3, projection='3d')  # 3D main
-    ax_3d_top = fig.add_subplot(3, 4, 4, projection='3d')   # 3D top view
-    
-    # Row 2: More 2D views and 3D angles
-    ax_2d_fb_ud = fig.add_subplot(3, 4, 5)      # Forward/Back vs Up/Down
-    ax_stats = fig.add_subplot(3, 4, 6)          # Stats panel
-    ax_3d_front = fig.add_subplot(3, 4, 7, projection='3d')  # 3D front view
-    ax_3d_side = fig.add_subplot(3, 4, 8, projection='3d')   # 3D side view
-    
-    # Row 3: Time series
-    ax_x = fig.add_subplot(3, 4, 9)
-    ax_y = fig.add_subplot(3, 4, 10, sharex=ax_x)
-    ax_z = fig.add_subplot(3, 4, 11, sharex=ax_x)
-    ax_combined = fig.add_subplot(3, 4, 12, sharex=ax_x)  # Combined time series
-    
-    # Define conventions and axis meanings
+    # Define conventions
     if robotics_axes:
         convention = "Robotics"
-        x_meaning = "X (Forward)"
-        y_meaning = "Y (Left)"
-        z_meaning = "Z (Up)"
-        # For 2D plots, we transform to intuitive directions
-        right_left = -y_success      # -Y = Right in robotics
-        up_down = z_success          # Z = Up in robotics
-        fwd_back = x_success         # X = Forward in robotics
+        x_label = "X (Forward)"
+        y_label = "Y (Left)"
+        z_label = "Z (Up)"
     else:
         convention = "OpenCV"
-        x_meaning = "X (Right)"
-        y_meaning = "Y (Down)"
-        z_meaning = "Z (Forward)"
-        # For 2D plots
-        right_left = x_success       # X = Right in OpenCV
-        up_down = -y_success         # -Y = Up in OpenCV (Y points down)
-        fwd_back = z_success         # Z = Forward in OpenCV
+        x_label = "X (Right)"
+        y_label = "Y (Down)"  
+        z_label = "Z (Forward)"
     
-    # Helper function for 2D plots
-    def plot_2d(ax, h_data, v_data, h_label, v_label, plot_title):
-        if len(h_data) > 0:
-            ax.plot(h_data, v_data, 'b-', linewidth=1.5, zorder=2)
-            ax.scatter(h_data[0], v_data[0], c='green', s=150, marker='o', 
-                      label='Start', zorder=3, edgecolors='darkgreen', linewidths=2)
-            ax.scatter(h_data[-1], v_data[-1], c='red', s=150, marker='o',
-                      label='End', zorder=3, edgecolors='darkred', linewidths=2)
-            if len(h_data) > 2:
-                ax.scatter(h_data[1:-1], v_data[1:-1], c='blue', s=10, alpha=0.4, zorder=1)
-        ax.set_xlabel(h_label, fontsize=10, fontweight='bold')
-        ax.set_ylabel(v_label, fontsize=10, fontweight='bold')
-        ax.set_title(plot_title, fontsize=10)
-        ax.set_aspect('equal', adjustable='datalim')
-        ax.grid(True, alpha=0.3, linestyle='--')
-        ax.axhline(y=0, color='gray', linestyle='-', linewidth=0.8, alpha=0.5)
-        ax.axvline(x=0, color='gray', linestyle='-', linewidth=0.8, alpha=0.5)
-        ax.legend(loc='upper left', fontsize=7)
+    # Calculate statistics
+    total_distance = 0.0
+    if len(x_success) > 1:
+        distances = np.sqrt(np.diff(x_success)**2 + np.diff(y_success)**2 + np.diff(z_success)**2)
+        total_distance = np.sum(distances)
     
-    # === 2D Plot 1: Left/Right vs Up/Down ===
-    plot_2d(ax_2d_lr_ud, right_left, up_down, 
-            "← Left | Right →", "↑ Up | Down ↓", 
-            "Left/Right vs Up/Down")
+    # Create figure with 2x2 layout (like ArUco)
+    fig = plt.figure(figsize=figsize)
+    fig.suptitle(title, fontsize=16, fontweight='bold')
     
-    # === 2D Plot 2: Left/Right vs Forward/Back ===
-    plot_2d(ax_2d_lr_fb, right_left, fwd_back,
-            "← Left | Right →", "↑ Forward | Back ↓",
-            "Left/Right vs Forward/Back (Top View)")
+    # =========================================================================
+    # TOP LEFT: 3D Trajectory with Direction Arrows
+    # =========================================================================
+    ax1 = fig.add_subplot(2, 2, 1, projection='3d')
     
-    # === 2D Plot 3: Forward/Back vs Up/Down ===
-    plot_2d(ax_2d_fb_ud, fwd_back, up_down,
-            "← Back | Forward →", "↑ Up | Down ↓",
-            "Forward/Back vs Up/Down (Side View)")
+    # Plot path
+    ax1.plot(x_success, y_success, z_success, 'b-', linewidth=2, 
+             label='Camera Path', alpha=0.7)
     
-    # === Stats Panel ===
-    ax_stats.axis('off')
-    if len(x_success) > 0:
-        stats_text = (
-            f"TRAJECTORY STATISTICS\n"
-            f"{'='*30}\n\n"
-            f"Successful poses: {num_success}/{len(success)}\n"
-            f"Failed poses: {num_failed}\n"
-            f"Success rate: {100*num_success/len(success):.1f}%\n\n"
-            f"Final Position:\n"
-            f"  X: {x_success[-1]:+.2f}\n"
-            f"  Y: {y_success[-1]:+.2f}\n"
-            f"  Z: {z_success[-1]:+.2f}\n\n"
-            f"Movement Range:\n"
-            f"  L/R: {right_left.min():.1f} to {right_left.max():.1f}\n"
-            f"  U/D: {up_down.min():.1f} to {up_down.max():.1f}\n"
-            f"  F/B: {fwd_back.min():.1f} to {fwd_back.max():.1f}\n\n"
-            f"Convention: {convention}"
-        )
-        ax_stats.text(0.1, 0.9, stats_text, transform=ax_stats.transAxes,
-                     fontsize=10, verticalalignment='top', fontfamily='monospace',
-                     bbox=dict(boxstyle='round', facecolor='lightgray', alpha=0.8))
+    # Start and end markers
+    ax1.scatter(x_success[0], y_success[0], z_success[0],
+               c='green', s=150, marker='o', label='Start', 
+               edgecolors='black', linewidths=2, zorder=5)
+    ax1.scatter(x_success[-1], y_success[-1], z_success[-1],
+               c='red', s=150, marker='X', label='End',
+               edgecolors='black', linewidths=2, zorder=5)
     
-    # === 3D Plots ===
-    def plot_3d(ax, elev, azim, plot_title):
-        if len(x_success) > 0:
-            ax.plot(x_success, y_success, z_success, 'b-', linewidth=1.5)
-            ax.scatter(x_success[0], y_success[0], z_success[0], c='green', s=100, 
-                      marker='o', edgecolors='darkgreen', linewidths=1.5)
-            ax.scatter(x_success[-1], y_success[-1], z_success[-1], c='red', s=100,
-                      marker='o', edgecolors='darkred', linewidths=1.5)
-            ax.scatter(x_success[1:-1], y_success[1:-1], z_success[1:-1], 
-                      c='blue', s=8, alpha=0.4)
-        ax.set_xlabel(x_meaning, fontsize=8)
-        ax.set_ylabel(y_meaning, fontsize=8)
-        ax.set_zlabel(z_meaning, fontsize=8)
-        ax.set_title(plot_title, fontsize=10)
-        ax.view_init(elev=elev, azim=azim)
+    # Draw direction arrows along path (like ArUco orientation vectors)
+    step = max(1, len(x_success) // 15)
+    for i in range(0, len(x_success) - 1, step):
+        # Direction vector from point i to i+1
+        dx = x_success[min(i+step, len(x_success)-1)] - x_success[i]
+        dy = y_success[min(i+step, len(y_success)-1)] - y_success[i]
+        dz = z_success[min(i+step, len(z_success)-1)] - z_success[i]
         
-        # Set equal aspect
-        if len(x_success) > 0:
-            max_range = max(
-                x_success.max() - x_success.min(),
-                y_success.max() - y_success.min(),
-                z_success.max() - z_success.min()
-            ) / 2.0
-            if max_range > 0:
-                mid_x = (x_success.max() + x_success.min()) / 2
-                mid_y = (y_success.max() + y_success.min()) / 2
-                mid_z = (z_success.max() + z_success.min()) / 2
-                ax.set_xlim(mid_x - max_range, mid_x + max_range)
-                ax.set_ylim(mid_y - max_range, mid_y + max_range)
-                ax.set_zlim(mid_z - max_range, mid_z + max_range)
+        # Normalize and scale
+        length = np.sqrt(dx**2 + dy**2 + dz**2)
+        if length > 0.01:
+            scale = 0.3  # Arrow length scale
+            ax1.quiver(x_success[i], y_success[i], z_success[i],
+                      dx/length*scale, dy/length*scale, dz/length*scale,
+                      color='red', arrow_length_ratio=0.3, linewidth=1.5, alpha=0.8)
     
-    plot_3d(ax_3d_main, elev=20, azim=45, plot_title="3D View (Perspective)")
-    plot_3d(ax_3d_top, elev=90, azim=0, plot_title="3D View (From Above)")
-    plot_3d(ax_3d_front, elev=0, azim=0, plot_title="3D View (From Front)")
-    plot_3d(ax_3d_side, elev=0, azim=90, plot_title="3D View (From Side)")
+    ax1.set_xlabel(x_label, fontweight='bold')
+    ax1.set_ylabel(y_label, fontweight='bold')
+    ax1.set_zlabel(z_label, fontweight='bold')
+    ax1.set_title('3D Trajectory with Direction', fontweight='bold')
+    ax1.legend(loc='upper left')
+    ax1.grid(True, alpha=0.3)
     
-    # === Time Series Plots ===
-    colors = ['#e74c3c', '#27ae60', '#3498db']
-    coords_all = [x_coords, y_coords, z_coords]
-    axes_ts = [ax_x, ax_y, ax_z]
-    meanings = [x_meaning, y_meaning, z_meaning]
+    # Set equal aspect ratio
+    max_range = max(
+        x_success.max() - x_success.min(),
+        y_success.max() - y_success.min(),
+        z_success.max() - z_success.min()
+    ) / 2.0
+    if max_range > 0:
+        mid_x = (x_success.max() + x_success.min()) / 2
+        mid_y = (y_success.max() + y_success.min()) / 2
+        mid_z = (z_success.max() + z_success.min()) / 2
+        ax1.set_xlim(mid_x - max_range * 1.1, mid_x + max_range * 1.1)
+        ax1.set_ylim(mid_y - max_range * 1.1, mid_y + max_range * 1.1)
+        ax1.set_zlim(mid_z - max_range * 1.1, mid_z + max_range * 1.1)
     
-    for ax, coord, meaning, color in zip(axes_ts, coords_all, meanings, colors):
-        ax.plot(frames, coord, '-', color=color, linewidth=1.2, alpha=0.8)
-        ax.scatter(frames[successful_mask], coord[successful_mask], 
-                   c=color, s=12, alpha=0.7, zorder=3)
-        failed_mask = ~successful_mask
-        if np.any(failed_mask):
-            ax.scatter(frames[failed_mask], coord[failed_mask], 
-                      c='gray', s=4, alpha=0.3, zorder=1)
-        ax.set_ylabel(meaning, fontsize=9, fontweight='bold')
-        ax.set_xlabel('Frame', fontsize=9)
-        ax.grid(True, alpha=0.3, linestyle='--')
-        ax.axhline(y=0, color='gray', linestyle='-', linewidth=0.8, alpha=0.5)
+    # =========================================================================
+    # TOP RIGHT: Position vs Frame (like ArUco's Position vs Time)
+    # =========================================================================
+    ax2 = fig.add_subplot(2, 2, 2)
     
-    # === Combined Time Series ===
-    ax_combined.plot(frames, x_coords, '-', color='#e74c3c', linewidth=1, alpha=0.8, label=x_meaning)
-    ax_combined.plot(frames, y_coords, '-', color='#27ae60', linewidth=1, alpha=0.8, label=y_meaning)
-    ax_combined.plot(frames, z_coords, '-', color='#3498db', linewidth=1, alpha=0.8, label=z_meaning)
-    ax_combined.set_ylabel('Position', fontsize=9, fontweight='bold')
-    ax_combined.set_xlabel('Frame', fontsize=9)
-    ax_combined.set_title('All Coordinates', fontsize=10)
-    ax_combined.grid(True, alpha=0.3, linestyle='--')
-    ax_combined.axhline(y=0, color='gray', linestyle='-', linewidth=0.8, alpha=0.5)
-    ax_combined.legend(loc='upper right', fontsize=8)
+    ax2.plot(frames_success, x_success, 'r-', label=x_label, linewidth=2)
+    ax2.plot(frames_success, y_success, 'g-', label=y_label, linewidth=2)
+    ax2.plot(frames_success, z_success, 'b-', label=z_label, linewidth=2)
     
-    # Main title
-    fig.suptitle(f"{title} ({convention} Convention)", fontsize=14, fontweight='bold')
+    ax2.set_xlabel('Frame Number', fontweight='bold')
+    ax2.set_ylabel('Position (arbitrary units)', fontweight='bold')
+    ax2.set_title('Position vs Frame', fontweight='bold')
+    ax2.legend()
+    ax2.grid(True, alpha=0.3)
     
-    plt.tight_layout()
+    # =========================================================================
+    # BOTTOM LEFT: Top-Down View (XY Plane for OpenCV = Right vs Forward motion)
+    # =========================================================================
+    ax3 = fig.add_subplot(2, 2, 3)
+    
+    # For OpenCV: plot X (right) vs Z (forward) - this is the "top-down" view
+    # For Robotics: plot X (forward) vs -Y (right)
+    if robotics_axes:
+        plot_x = -y_success  # -Y = right in robotics
+        plot_y = x_success   # X = forward in robotics
+        ax3_xlabel = "← Left | Right → (units)"
+        ax3_ylabel = "↑ Forward (units)"
+    else:
+        plot_x = x_success   # X = right in OpenCV
+        plot_y = z_success   # Z = forward in OpenCV
+        ax3_xlabel = "← Left | Right → (units)"
+        ax3_ylabel = "↑ Forward (units)"
+    
+    ax3.plot(plot_x, plot_y, 'b-', linewidth=2, alpha=0.7)
+    ax3.scatter(plot_x[0], plot_y[0], c='green', s=150, marker='o', 
+               label='Start', edgecolors='black', linewidths=2, zorder=5)
+    ax3.scatter(plot_x[-1], plot_y[-1], c='red', s=150, marker='X',
+               label='End', edgecolors='black', linewidths=2, zorder=5)
+    
+    ax3.set_xlabel(ax3_xlabel, fontweight='bold')
+    ax3.set_ylabel(ax3_ylabel, fontweight='bold')
+    ax3.set_title('Top-Down View (Horizontal Plane)', fontweight='bold')
+    ax3.legend()
+    ax3.grid(True, alpha=0.3)
+    ax3.axis('equal')
+    
+    # =========================================================================
+    # BOTTOM RIGHT: Side View (Left/Right vs Up/Down)
+    # =========================================================================
+    ax4 = fig.add_subplot(2, 2, 4)
+    
+    # For OpenCV: plot X (right) vs -Y (up, since Y points down)
+    # For Robotics: plot -Y (right) vs Z (up)
+    if robotics_axes:
+        side_x = -y_success  # -Y = right
+        side_y = z_success   # Z = up
+    else:
+        side_x = x_success   # X = right
+        side_y = -y_success  # -Y = up (since Y points down)
+    
+    ax4.plot(side_x, side_y, 'b-', linewidth=2, alpha=0.7)
+    ax4.scatter(side_x[0], side_y[0], c='green', s=150, marker='o',
+               label='Start', edgecolors='black', linewidths=2, zorder=5)
+    ax4.scatter(side_x[-1], side_y[-1], c='red', s=150, marker='X',
+               label='End', edgecolors='black', linewidths=2, zorder=5)
+    
+    ax4.set_xlabel("← Left | Right → (units)", fontweight='bold')
+    ax4.set_ylabel("↑ Up | Down ↓ (units)", fontweight='bold')
+    ax4.set_title('Front View (Left/Right vs Up/Down)', fontweight='bold')
+    ax4.legend()
+    ax4.grid(True, alpha=0.3)
+    ax4.axis('equal')
+    
+    # =========================================================================
+    # Add Statistics Text Box
+    # =========================================================================
+    stats_text = (
+        f"STATISTICS\n"
+        f"{'─'*20}\n"
+        f"Successful: {num_success}/{len(success)} ({100*num_success/len(success):.0f}%)\n"
+        f"Failed: {num_failed}\n"
+        f"{'─'*20}\n"
+        f"Position Range:\n"
+        f"  X: {x_success.min():.2f} to {x_success.max():.2f}\n"
+        f"  Y: {y_success.min():.2f} to {y_success.max():.2f}\n"
+        f"  Z: {z_success.min():.2f} to {z_success.max():.2f}\n"
+        f"{'─'*20}\n"
+        f"Total distance: {total_distance:.2f} units\n"
+        f"Convention: {convention}"
+    )
+    
+    # Add text box to figure
+    fig.text(0.02, 0.02, stats_text, fontsize=9, fontfamily='monospace',
+             verticalalignment='bottom',
+             bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))
+    
+    plt.tight_layout(rect=[0.15, 0.05, 1, 0.95])
     
     if save_path:
         save_path = Path(save_path)
         save_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(save_path, dpi=150, bbox_inches='tight')
-        logger.info(f"Saved full trajectory plot to {save_path}")
+        fig.savefig(save_path, dpi=300, bbox_inches='tight')
+        logger.info(f"Saved trajectory plot to {save_path}")
     
     if show:
         plt.show()
