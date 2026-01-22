@@ -6,4 +6,3 @@ __version__ = "0.1.0"
 
 from .trajectory import TrajectoryBuilder, save_trajectory_csv
 from .flow_tracker import FlowTracker, save_flow_trajectory_csv
-
