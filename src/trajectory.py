@@ -305,6 +305,88 @@ class TrajectoryBuilder:
         """
         return self._T_world_cam.copy()
     
+    def set_world_pose(self, T_world_cam: np.ndarray) -> None:
+        """
+        Directly set the current camera pose in world coordinates.
+        
+        This method allows external control of the pose, useful for keyframe-based
+        tracking where the absolute pose is computed relative to a keyframe origin
+        rather than accumulated from relative poses.
+        
+        Args:
+            T_world_cam: 4x4 homogeneous transformation matrix representing the
+                        camera pose in world coordinates.
+                        
+        Note:
+            This bypasses the normal pose accumulation logic. Use with caution
+            and ensure the pose is consistent with the trajectory convention:
+            - T_world_cam transforms points FROM camera frame TO world frame
+            - X_world = T_world_cam @ X_cam
+        """
+        T_world_cam = np.asarray(T_world_cam, dtype=np.float64)
+        
+        if T_world_cam.shape != (4, 4):
+            raise ValueError(f"Expected 4x4 matrix, got shape {T_world_cam.shape}")
+        
+        self._T_world_cam = T_world_cam.copy()
+        
+        logger.debug(
+            f"World pose set directly to camera center at "
+            f"({T_world_cam[0, 3]:.4f}, {T_world_cam[1, 3]:.4f}, {T_world_cam[2, 3]:.4f})"
+        )
+    
+    def add_trajectory_point(
+        self,
+        frame_index: int,
+        success: bool = True,
+        num_inliers: int = 0,
+        num_pose_inliers: int = 0,
+        confidence: float = 0.0
+    ) -> None:
+        """
+        Add a trajectory point at the current world pose.
+        
+        This method is used in keyframe-based tracking where the world pose
+        is set externally via set_world_pose(), and we just need to record
+        the current position in the trajectory history.
+        
+        Args:
+            frame_index: Index of the current frame
+            success: Whether pose estimation succeeded
+            num_inliers: Number of Essential matrix inliers
+            num_pose_inliers: Number of inliers after recoverPose
+            confidence: Confidence score (0.0-1.0)
+        """
+        # Extract camera center from current world pose
+        camera_center = self._T_world_cam[:3, 3].copy()
+        
+        # Record the trajectory point
+        self._trajectory_points.append(TrajectoryPoint(
+            frame_index=frame_index,
+            x=camera_center[0],
+            y=camera_center[1],
+            z=camera_center[2],
+            success=success,
+            num_inliers=num_inliers,
+            num_pose_inliers=num_pose_inliers,
+            confidence=confidence
+        ))
+        
+        # Update statistics
+        if success:
+            self._successful_poses += 1
+            self._inlier_counts.append(num_inliers)
+            self._confidence_values.append(confidence)
+        else:
+            self._skipped_poses += 1
+        
+        self._total_pairs_attempted += 1
+        
+        logger.debug(
+            f"Frame {frame_index}: trajectory point added at "
+            f"({camera_center[0]:.4f}, {camera_center[1]:.4f}, {camera_center[2]:.4f})"
+        )
+    
     @property
     def num_points(self) -> int:
         """Number of trajectory points."""

@@ -200,6 +200,10 @@ def run_video_mode(args) -> int:
     Accumulates poses to build camera trajectory.
     Outputs CSV and/or plot file.
     
+    Supports two tracking modes:
+    - Frame-to-frame (legacy): Tracks consecutive frames, accumulates drift
+    - Keyframe-based (default): Tracks against stable keyframes for reduced drift
+    
     Args:
         args: Parsed command-line arguments
         
@@ -265,50 +269,168 @@ def run_video_mode(args) -> int:
         if args.max_frames:
             logger.info(f"Max frames limit: {args.max_frames}")
         
-        results = pipeline.process_video(
-            str(video_path),
-            frame_skip=frame_skip,
-            max_frames=args.max_frames,
-            visualize=False
-        )
+        # Choose tracking mode: keyframe-based (default) or frame-to-frame (legacy)
+        use_keyframes = not args.no_keyframes
         
-        if not results:
-            print("Error: No frame pairs were processed", file=sys.stderr)
-            return 1
-        
-        logger.info(f"Processed {len(results)} frame pairs")
-        
-        # Build trajectory by accumulating poses
-        trajectory = TrajectoryBuilder(step_size=1.0)
-        
-        for result in results:
-            frame_idx = result.get('frame_index', 0)
-            success = result.get('success', False)
-            num_inliers = result.get('num_inliers', 0)
-            num_pose_inliers = result.get('num_pose_inliers', 0)
-            confidence = result.get('confidence', 0.0)
+        if use_keyframes:
+            # =====================================================================
+            # KEYFRAME-BASED TRACKING (New - reduces drift and jitter)
+            # =====================================================================
+            logger.info("Using KEYFRAME-BASED tracking mode")
+            logger.info(f"Keyframe params: min_inliers={args.min_inliers}, "
+                       f"motion_threshold={args.motion_threshold}px")
             
-            # Select coordinate convention based on --robotics_axes flag
-            # Convention: use the appropriate R and t for trajectory accumulation
-            if args.robotics_axes:
-                # Use robotics convention (X-forward, Y-left, Z-up)
-                R = result.get('rotation_matrix', np.eye(3))
-                t = result.get('translation', np.zeros(3))
-            else:
-                # Use OpenCV convention (X-right, Y-down, Z-forward)
-                R = result.get('rotation_matrix_opencv', result.get('rotation_matrix', np.eye(3)))
-                t = result.get('translation_opencv', result.get('translation', np.zeros(3)))
-            
-            # Add to trajectory
-            trajectory.add_relative_pose(
-                R=R,
-                t=t,
-                frame_index=frame_idx,
-                success=success,
-                num_inliers=num_inliers,
-                num_pose_inliers=num_pose_inliers,
-                confidence=confidence
+            results = pipeline.process_video_keyframes(
+                str(video_path),
+                frame_skip=frame_skip,
+                max_frames=args.max_frames,
+                min_inliers=args.min_inliers,
+                motion_threshold=args.motion_threshold
             )
+            
+            if not results:
+                print("Error: No frames were processed", file=sys.stderr)
+                return 1
+            
+            logger.info(f"Processed {len(results)} frames with keyframe tracking")
+            
+            # Build trajectory using keyframe-relative poses
+            trajectory = TrajectoryBuilder(step_size=1.0)
+            
+            # Keyframe origin tracking:
+            # current_keyframe_origin is the world pose of the current keyframe
+            # When keyframe changes, we update it to the last known camera pose
+            current_keyframe_origin = np.eye(4, dtype=np.float64)
+            last_keyframe_index = None
+            last_valid_pose = np.eye(4, dtype=np.float64)
+            keyframe_switch_count = 0
+            
+            for result in results:
+                frame_idx = result.get('frame_index', 0)
+                success = result.get('success', False)
+                num_inliers = result.get('num_inliers', 0)
+                num_pose_inliers = result.get('num_pose_inliers', 0)
+                confidence = result.get('confidence', 0.0)
+                keyframe_idx = result.get('keyframe_index', 0)
+                keyframe_switched = result.get('keyframe_switched', False)
+                
+                # Detect keyframe change
+                if last_keyframe_index is not None and keyframe_idx != last_keyframe_index:
+                    # Keyframe has changed!
+                    # Update keyframe origin to be the last known camera pose
+                    current_keyframe_origin = last_valid_pose.copy()
+                    keyframe_switch_count += 1
+                    logger.debug(
+                        f"Keyframe switch #{keyframe_switch_count} at frame {frame_idx}: "
+                        f"origin updated to previous pose"
+                    )
+                
+                last_keyframe_index = keyframe_idx
+                
+                if success:
+                    # Select coordinate convention based on --robotics_axes flag
+                    if args.robotics_axes:
+                        R_rel = result.get('rotation_matrix', np.eye(3))
+                        t_rel = result.get('translation', np.zeros(3))
+                    else:
+                        R_rel = result.get('rotation_matrix_opencv', 
+                                          result.get('rotation_matrix', np.eye(3)))
+                        t_rel = result.get('translation_opencv', 
+                                          result.get('translation', np.zeros(3)))
+                    
+                    # Normalize and scale translation (consistent with TrajectoryBuilder)
+                    t_rel = np.asarray(t_rel).flatten()
+                    t_norm = np.linalg.norm(t_rel)
+                    if t_norm > 1e-10:
+                        t_rel = t_rel / t_norm * trajectory.step_size
+                    else:
+                        t_rel = np.zeros(3)
+                    
+                    # Build relative transform T_keyframe_to_current
+                    # This transforms points from keyframe frame to current camera frame
+                    T_rel = TrajectoryBuilder.build_transform_4x4(R_rel, t_rel)
+                    
+                    # Compute global pose:
+                    # T_world_curr = current_keyframe_origin @ inv(T_rel)
+                    # 
+                    # Explanation:
+                    # - T_rel transforms points FROM keyframe TO current camera
+                    # - inv(T_rel) transforms points FROM current camera TO keyframe
+                    # - current_keyframe_origin transforms points FROM keyframe TO world
+                    # - So: T_world_curr = current_keyframe_origin @ inv(T_rel)
+                    #   transforms points FROM current camera TO world
+                    T_rel_inv = np.linalg.inv(T_rel)
+                    T_world_curr = current_keyframe_origin @ T_rel_inv
+                    
+                    # Set the world pose directly
+                    trajectory.set_world_pose(T_world_curr)
+                    
+                    # Store for next keyframe switch
+                    last_valid_pose = T_world_curr.copy()
+                else:
+                    # Pose estimation failed - keep previous pose
+                    trajectory.set_world_pose(last_valid_pose)
+                
+                # Add trajectory point at current world pose
+                trajectory.add_trajectory_point(
+                    frame_index=frame_idx,
+                    success=success,
+                    num_inliers=num_inliers,
+                    num_pose_inliers=num_pose_inliers,
+                    confidence=confidence
+                )
+            
+            logger.info(f"Total keyframe switches during trajectory building: {keyframe_switch_count}")
+            
+        else:
+            # =====================================================================
+            # FRAME-TO-FRAME TRACKING (Legacy - accumulates drift)
+            # =====================================================================
+            logger.info("Using FRAME-TO-FRAME tracking mode (legacy)")
+            
+            results = pipeline.process_video(
+                str(video_path),
+                frame_skip=frame_skip,
+                max_frames=args.max_frames,
+                visualize=False
+            )
+            
+            if not results:
+                print("Error: No frame pairs were processed", file=sys.stderr)
+                return 1
+            
+            logger.info(f"Processed {len(results)} frame pairs")
+            
+            # Build trajectory by accumulating poses (original logic)
+            trajectory = TrajectoryBuilder(step_size=1.0)
+            
+            for result in results:
+                frame_idx = result.get('frame_index', 0)
+                success = result.get('success', False)
+                num_inliers = result.get('num_inliers', 0)
+                num_pose_inliers = result.get('num_pose_inliers', 0)
+                confidence = result.get('confidence', 0.0)
+                
+                # Select coordinate convention based on --robotics_axes flag
+                if args.robotics_axes:
+                    R = result.get('rotation_matrix', np.eye(3))
+                    t = result.get('translation', np.zeros(3))
+                else:
+                    R = result.get('rotation_matrix_opencv', 
+                                  result.get('rotation_matrix', np.eye(3)))
+                    t = result.get('translation_opencv', 
+                                  result.get('translation', np.zeros(3)))
+                
+                # Add to trajectory
+                trajectory.add_relative_pose(
+                    R=R,
+                    t=t,
+                    frame_index=frame_idx,
+                    success=success,
+                    num_inliers=num_inliers,
+                    num_pose_inliers=num_pose_inliers,
+                    confidence=confidence
+                )
         
         # Apply post-processing if requested
         if args.remove_outliers > 0:
@@ -326,6 +448,8 @@ def run_video_mode(args) -> int:
         print("\n" + "=" * 50, file=sys.stderr)
         print("=== Video Trajectory Summary ===", file=sys.stderr)
         print("=" * 50, file=sys.stderr)
+        tracking_mode = "Keyframe-based" if use_keyframes else "Frame-to-frame"
+        print(f"Tracking mode: {tracking_mode}", file=sys.stderr)
         print(f"Total frames in video: {total_video_frames}", file=sys.stderr)
         print(f"Frame pairs attempted: {stats['total_pairs_attempted']}", file=sys.stderr)
         print(f"Successful poses: {stats['successful_poses']}", file=sys.stderr)
@@ -384,8 +508,14 @@ Examples:
   # Two-image mode with robotics convention output
   python main.py --img1 image1.jpg --img2 image2.jpg --robotics_axes
   
-  # Video mode - process every frame, output CSV and plot
+  # Video mode - keyframe tracking (default, reduced drift)
   python main.py --video video.mp4 --csv_out trajectory.csv --plot_out trajectory.png
+  
+  # Video mode - keyframe tracking with custom thresholds for handheld footage
+  python main.py --video video.mp4 --min_inliers 15 --motion_threshold 30 --csv_out traj.csv
+  
+  # Video mode - legacy frame-to-frame tracking (more drift)
+  python main.py --video video.mp4 --no_keyframes --csv_out trajectory.csv
   
   # Video mode - process every 5th frame with max 100 frames
   python main.py --video video.mp4 --step 5 --max_frames 100 --csv_out traj.csv
@@ -486,6 +616,32 @@ Examples:
         metavar='STD',
         help='Remove trajectory outliers exceeding STD standard deviations (video mode). '
              'Try: 2.0 (aggressive), 2.5 (medium), 3.0 (conservative). 0 = disabled (default)'
+    )
+    
+    # Keyframe tracking options (video mode)
+    parser.add_argument(
+        '--no_keyframes',
+        action='store_true',
+        help='Disable keyframe-based tracking and use legacy frame-to-frame tracking. '
+             'Keyframe tracking is enabled by default for reduced drift.'
+    )
+    
+    parser.add_argument(
+        '--min_inliers',
+        type=int,
+        default=15,
+        metavar='N',
+        help='Minimum inliers required before switching keyframe (video mode, keyframe tracking). '
+             'Lower values = more stable but may accumulate drift. Default: 15 (good for handheld)'
+    )
+    
+    parser.add_argument(
+        '--motion_threshold',
+        type=float,
+        default=30.0,
+        metavar='PX',
+        help='Maximum average pixel displacement before switching keyframe (video mode). '
+             'Lower values = switch keyframes more often. Default: 30.0 pixels (good for handheld)'
     )
     
     args = parser.parse_args()

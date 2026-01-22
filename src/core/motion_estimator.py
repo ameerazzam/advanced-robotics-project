@@ -139,6 +139,7 @@ class MotionEstimator:
                 'num_pose_inliers': len(points1),
                 'success': True,
                 'scale_ambiguous': True,
+                'is_pure_rotation': False,
                 'K': K
             }
         
@@ -221,21 +222,28 @@ class MotionEstimator:
         # Use adaptive threshold: at least X% of inliers, minimum Y points
         # NOTE: Lower values = more poses accepted (but may have drift)
         # Try: RATIO 0.10 (strict), 0.05 (medium) | ABSOLUTE 20 (strict), 10 (medium), 8 (permissive)
-        MIN_POSE_INLIERS_RATIO = 0.05  # Very permissive
-        MIN_POSE_INLIERS_ABSOLUTE = 5   # Very permissive - accept weak poses
+        MIN_POSE_INLIERS_RATIO = 0.02  # Very permissive
+        MIN_POSE_INLIERS_ABSOLUTE = 4   # Very permissive - accept weak poses
         
         min_required = max(MIN_POSE_INLIERS_ABSOLUTE, int(num_inliers * MIN_POSE_INLIERS_RATIO))
         
+        # Track if this is a pure rotation (low cheirality) scenario
+        is_pure_rotation = False
+        
         if num_points < min_required:
+            # PURE ROTATION FALLBACK:
+            # Low cheirality often happens during pure rotation (panning), where
+            # triangulation is ill-defined. Instead of rejecting these frames entirely
+            # (which causes trajectory to freeze and then snap/explode), we accept
+            # the rotation matrix as valid but force translation to zero.
             logger.warning(
-                f"Unreliable pose: only {num_points} points passed cheirality check "
-                f"(need at least {min_required}, which is {MIN_POSE_INLIERS_RATIO*100:.0f}% of {num_inliers} inliers). "
-                f"Marking as failed."
+                f"Low cheirality detected: only {num_points} points passed check "
+                f"(need at least {min_required}). Assuming PURE ROTATION - "
+                f"translation will be set to zero, rotation matrix preserved."
             )
-            result = self._create_failed_result()
-            result['num_inliers'] = num_inliers
-            result['num_pose_inliers'] = num_points
-            return result
+            is_pure_rotation = True
+            # Force translation to zero - rotation is still valid
+            t_opencv = np.zeros((3, 1), dtype=np.float64)
         
         # Store OpenCV convention pose (before transformation)
         R_opencv_3x3 = R_opencv.copy()
@@ -285,11 +293,13 @@ class MotionEstimator:
             'num_pose_inliers': num_points,
             'success': True,
             'scale_ambiguous': True,  # Monocular vision has scale ambiguity
+            'is_pure_rotation': is_pure_rotation,  # True if cheirality check failed (rotation-only fallback)
             'K': K
         }
         
+        rotation_mode = " (PURE ROTATION - translation zeroed)" if is_pure_rotation else ""
         logger.info(
-            f"Motion estimation successful:\n"
+            f"Motion estimation successful{rotation_mode}:\n"
             f"  Translation: [{t[0, 0]:.4f}, {t[1, 0]:.4f}, {t[2, 0]:.4f}]\n"
             f"  Rotation (deg): [roll={np.rad2deg(roll):.2f}, "
             f"pitch={np.rad2deg(pitch):.2f}, yaw={np.rad2deg(yaw):.2f}]"
@@ -383,6 +393,7 @@ class MotionEstimator:
             'num_pose_inliers': 0,
             'success': False,
             'scale_ambiguous': True,
+            'is_pure_rotation': False,
             'K': None
         }
     

@@ -339,6 +339,221 @@ class MotionEstimationPipeline:
         logger.info(f"\nProcessed {len(results)} frame pairs from video")
         return results
     
+    def process_video_keyframes(
+        self,
+        video_path: Union[str, Path],
+        frame_skip: int = 1,
+        max_frames: Optional[int] = None,
+        min_inliers: int = 15,
+        motion_threshold: float = 30.0
+    ) -> List[Dict[str, Any]]:
+        """
+        Process video using keyframe-based tracking for improved stability.
+        
+        Instead of tracking frame-to-frame (which accumulates drift), this method
+        tracks each frame against a stable "keyframe". The keyframe is only updated
+        when tracking quality degrades (too few inliers or too much motion).
+        
+        This approach significantly reduces drift and jitter, especially for
+        handheld footage in small indoor environments.
+        
+        Args:
+            video_path: Path to video file
+            frame_skip: Number of frames to skip between processing (1 = every frame)
+            max_frames: Maximum number of frames to process
+            min_inliers: Minimum number of inliers required. If below this,
+                        switch to a new keyframe. Default 15 for handheld footage.
+            motion_threshold: Maximum average pixel displacement (in pixels).
+                             If exceeded, switch to a new keyframe. Default 30.0.
+        
+        Returns:
+            List of motion estimation results. Each result contains:
+            - All standard motion estimation fields (R, t, inliers, etc.)
+            - 'keyframe_index': Index of the keyframe this pose is relative to
+            - 'keyframe_switched': True if keyframe was switched after this frame
+            - 'avg_pixel_displacement': Average feature displacement in pixels
+        """
+        video_path = Path(video_path)
+        if not video_path.exists():
+            raise FileNotFoundError(f"Video file not found: {video_path}")
+        
+        logger.info(f"Processing video with keyframe tracking: {video_path}")
+        logger.info(f"Keyframe params: min_inliers={min_inliers}, motion_threshold={motion_threshold}px")
+        
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            raise ValueError(f"Failed to open video: {video_path}")
+        
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        
+        logger.info(f"Video info: {total_frames} frames, {fps:.2f} fps")
+        
+        results = []
+        
+        # Keyframe state
+        keyframe_img = None
+        keyframe_kp = None
+        keyframe_desc = None
+        keyframe_index = 0  # Frame index of current keyframe
+        
+        # Previous frame state (for keyframe switching)
+        prev_frame = None
+        prev_kp = None
+        prev_desc = None
+        prev_frame_index = 0
+        
+        frame_count = 0
+        processed_count = 0
+        keyframe_switches = 0
+        
+        try:
+            while True:
+                ret, frame = cap.read()
+                if not ret:
+                    break
+                
+                frame_count += 1
+                
+                # Skip frames if requested
+                if (frame_count - 1) % (frame_skip + 1) != 0:
+                    continue
+                
+                # Convert BGR to RGB
+                frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                current_frame_index = frame_count - 1  # 0-based
+                
+                # Initialize keyframe with first frame
+                if keyframe_img is None:
+                    # Update camera calibration based on image size if needed
+                    if self.camera_calibration.is_generic() or self.camera_calibration.fx is None:
+                        h, w = frame.shape[:2]
+                        self.camera_calibration.update_from_image_size(w, h)
+                    
+                    # Extract features for keyframe
+                    keyframe_kp, keyframe_desc = self.feature_extractor.extract(frame)
+                    keyframe_img = frame.copy()
+                    keyframe_index = current_frame_index
+                    
+                    # Also store as previous frame
+                    prev_frame = frame.copy()
+                    prev_kp = keyframe_kp
+                    prev_desc = keyframe_desc
+                    prev_frame_index = current_frame_index
+                    
+                    logger.info(f"Initialized keyframe at frame {keyframe_index} with {len(keyframe_kp)} features")
+                    continue
+                
+                # Extract features for current frame
+                curr_kp, curr_desc = self.feature_extractor.extract(frame)
+                
+                if len(curr_kp) == 0:
+                    logger.warning(f"No features detected in frame {current_frame_index}")
+                    prev_frame = frame.copy()
+                    prev_kp = curr_kp
+                    prev_desc = curr_desc
+                    prev_frame_index = current_frame_index
+                    continue
+                
+                # Match features against KEYFRAME (not previous frame)
+                matches, points_kf, points_curr = self.feature_matcher.match(
+                    keyframe_desc, curr_desc, keyframe_kp, curr_kp
+                )
+                
+                # Calculate average pixel displacement
+                avg_pixel_displacement = 0.0
+                if len(points_kf) > 0 and len(points_curr) > 0:
+                    displacements = np.linalg.norm(points_curr - points_kf, axis=1)
+                    avg_pixel_displacement = np.mean(displacements)
+                
+                # Check keyframe switching criteria
+                need_keyframe_switch = False
+                switch_reason = ""
+                
+                if len(matches) < min_inliers:
+                    need_keyframe_switch = True
+                    switch_reason = f"insufficient matches ({len(matches)} < {min_inliers})"
+                elif avg_pixel_displacement > motion_threshold:
+                    need_keyframe_switch = True
+                    switch_reason = f"high motion ({avg_pixel_displacement:.1f}px > {motion_threshold}px)"
+                
+                # If we need to switch keyframe, use PREVIOUS frame as new keyframe
+                if need_keyframe_switch and prev_frame is not None:
+                    logger.info(
+                        f"Switching keyframe at frame {current_frame_index}: {switch_reason}"
+                    )
+                    
+                    # Set previous frame as new keyframe
+                    keyframe_img = prev_frame.copy()
+                    keyframe_kp = prev_kp
+                    keyframe_desc = prev_desc
+                    keyframe_index = prev_frame_index
+                    keyframe_switches += 1
+                    
+                    logger.info(f"New keyframe at frame {keyframe_index} with {len(keyframe_kp)} features")
+                    
+                    # Re-match against new keyframe
+                    matches, points_kf, points_curr = self.feature_matcher.match(
+                        keyframe_desc, curr_desc, keyframe_kp, curr_kp
+                    )
+                    
+                    # Recalculate displacement
+                    if len(points_kf) > 0 and len(points_curr) > 0:
+                        displacements = np.linalg.norm(points_curr - points_kf, axis=1)
+                        avg_pixel_displacement = np.mean(displacements)
+                
+                # Estimate motion relative to keyframe
+                result = {
+                    'frame_index': current_frame_index,
+                    'keyframe_index': keyframe_index,
+                    'keyframe_switched': need_keyframe_switch,
+                    'avg_pixel_displacement': avg_pixel_displacement,
+                    'num_matches': len(matches),
+                    'success': False
+                }
+                
+                if len(matches) >= 8:
+                    # Estimate pose relative to keyframe
+                    K = self.camera_calibration.get_intrinsic_matrix()
+                    motion_result = self.motion_estimator.estimate_with_uncertainty(
+                        points_kf, points_curr, K
+                    )
+                    
+                    # Merge motion result into our result dict
+                    result.update(motion_result)
+                    result['keyframe_index'] = keyframe_index
+                    result['keyframe_switched'] = need_keyframe_switch
+                    result['avg_pixel_displacement'] = avg_pixel_displacement
+                else:
+                    logger.warning(
+                        f"Frame {current_frame_index}: insufficient matches "
+                        f"({len(matches)} < 8) for pose estimation"
+                    )
+                    result['num_inliers'] = len(matches)
+                    result['num_pose_inliers'] = 0
+                    result['confidence'] = 0.0
+                
+                results.append(result)
+                processed_count += 1
+                
+                # Store current frame as previous for potential keyframe switching
+                prev_frame = frame.copy()
+                prev_kp = curr_kp
+                prev_desc = curr_desc
+                prev_frame_index = current_frame_index
+                
+                if max_frames and processed_count >= max_frames:
+                    logger.info(f"Reached max frames limit: {max_frames}")
+                    break
+                    
+        finally:
+            cap.release()
+        
+        logger.info(f"Processed {len(results)} frames with keyframe tracking")
+        logger.info(f"Total keyframe switches: {keyframe_switches}")
+        
+        return results
+
     def update_camera_calibration(
         self,
         camera_params: Optional[Dict[str, float]] = None,
