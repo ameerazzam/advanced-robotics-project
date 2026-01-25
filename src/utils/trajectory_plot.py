@@ -424,7 +424,9 @@ def plot_trajectory_full(
     title: str = "Camera 6DOF Trajectory Analysis",
     save_path: Optional[str] = None,
     show: bool = False,
-    figsize: Tuple[int, int] = (16, 12)
+    figsize: Tuple[int, int] = (16, 12),
+    keyframe_segments: bool = True,
+    show_all_points: bool = True
 ) -> Figure:
     """
     Create a professional trajectory visualization matching ArUco-style output.
@@ -442,6 +444,11 @@ def plot_trajectory_full(
         save_path: If provided, save plot to this path
         show: If True, display the plot
         figsize: Figure size in inches
+        keyframe_segments: If True, draw straight lines between keyframes only
+                          (more accurate representation of discrete estimates).
+                          If False, draw continuous line through all points.
+        show_all_points: If True, show all trajectory points as small dots
+                        (even when keyframe_segments=True)
         
     Returns:
         matplotlib Figure object
@@ -460,6 +467,9 @@ def plot_trajectory_full(
     z_coords = np.array([d['z'] for d in trajectory_data])
     success = np.array([d['success'] for d in trajectory_data])
     
+    # Extract keyframe info (if available)
+    is_keyframe = np.array([d.get('is_keyframe', False) for d in trajectory_data])
+    
     # Filter successful points
     successful_mask = success == 1
     num_success = np.sum(successful_mask)
@@ -469,6 +479,7 @@ def plot_trajectory_full(
     y_success = y_coords[successful_mask]
     z_success = z_coords[successful_mask]
     frames_success = frames[successful_mask]
+    is_keyframe_success = is_keyframe[successful_mask]
     
     if len(x_success) == 0:
         logger.warning("No successful trajectory points to plot")
@@ -504,9 +515,42 @@ def plot_trajectory_full(
     # =========================================================================
     ax1 = fig.add_subplot(2, 2, 1, projection='3d')
     
-    # Plot path
-    ax1.plot(x_success, y_success, z_success, 'b-', linewidth=2, 
-             label='Camera Path', alpha=0.7)
+    # Get keyframe indices for segment-based plotting
+    keyframe_indices = np.where(is_keyframe_success)[0] if np.any(is_keyframe_success) else np.array([])
+    
+    # If no explicit keyframes, create synthetic keyframes at regular intervals
+    if len(keyframe_indices) < 2:
+        # Create keyframes every N points for segment visualization
+        segment_interval = max(1, len(x_success) // 20)  # ~20 segments
+        keyframe_indices = np.arange(0, len(x_success), segment_interval)
+        if keyframe_indices[-1] != len(x_success) - 1:
+            keyframe_indices = np.append(keyframe_indices, len(x_success) - 1)
+    
+    # Extract keyframe positions
+    x_keyframes = x_success[keyframe_indices]
+    y_keyframes = y_success[keyframe_indices]
+    z_keyframes = z_success[keyframe_indices]
+    
+    if keyframe_segments:
+        # Draw straight line segments between keyframes (accurate discrete representation)
+        ax1.plot(x_keyframes, y_keyframes, z_keyframes, 'b-', linewidth=2.5, 
+                 label='Keyframe Segments', alpha=0.9, zorder=3)
+        
+        # Show all points as faint trail (optional)
+        if show_all_points and len(x_success) > len(x_keyframes):
+            ax1.plot(x_success, y_success, z_success, 'c-', linewidth=0.8, 
+                     alpha=0.3, label='All Points', zorder=1)
+            ax1.scatter(x_success, y_success, z_success, c='cyan', s=5, 
+                       alpha=0.2, zorder=1)
+    else:
+        # Traditional continuous path through all points
+        ax1.plot(x_success, y_success, z_success, 'b-', linewidth=2, 
+                 label='Camera Path', alpha=0.7)
+    
+    # Mark keyframes with distinct markers
+    ax1.scatter(x_keyframes, y_keyframes, z_keyframes,
+               c='orange', s=120, marker='D', label='Keyframes',
+               edgecolors='black', linewidths=1.5, zorder=6)
     
     # Start and end markers
     ax1.scatter(x_success[0], y_success[0], z_success[0],
@@ -580,13 +624,33 @@ def plot_trajectory_full(
         plot_y = x_success   # X = forward in robotics
         ax3_xlabel = "← Left | Right → (units)"
         ax3_ylabel = "↑ Forward (units)"
+        plot_x_keyframes = -y_keyframes
+        plot_y_keyframes = x_keyframes
     else:
         plot_x = x_success   # X = right in OpenCV
         plot_y = z_success   # Z = forward in OpenCV
         ax3_xlabel = "← Left | Right → (units)"
         ax3_ylabel = "↑ Forward (units)"
+        plot_x_keyframes = x_keyframes
+        plot_y_keyframes = z_keyframes
     
-    ax3.plot(plot_x, plot_y, 'b-', linewidth=2, alpha=0.7)
+    if keyframe_segments:
+        # Draw straight line segments between keyframes
+        ax3.plot(plot_x_keyframes, plot_y_keyframes, 'b-', linewidth=2.5, 
+                 alpha=0.9, zorder=3, label='Keyframe Segments')
+        
+        # Show all points as faint trail
+        if show_all_points and len(plot_x) > len(plot_x_keyframes):
+            ax3.plot(plot_x, plot_y, 'c-', linewidth=0.8, alpha=0.3, zorder=1)
+            ax3.scatter(plot_x, plot_y, c='cyan', s=5, alpha=0.2, zorder=1)
+    else:
+        ax3.plot(plot_x, plot_y, 'b-', linewidth=2, alpha=0.7)
+    
+    # Mark keyframes with distinct markers
+    ax3.scatter(plot_x_keyframes, plot_y_keyframes,
+               c='orange', s=100, marker='D', label='Keyframes',
+               edgecolors='black', linewidths=1.5, zorder=6)
+    
     ax3.scatter(plot_x[0], plot_y[0], c='green', s=150, marker='o', 
                label='Start', edgecolors='black', linewidths=2, zorder=5)
     ax3.scatter(plot_x[-1], plot_y[-1], c='red', s=150, marker='X',
@@ -609,11 +673,31 @@ def plot_trajectory_full(
     if robotics_axes:
         side_x = -y_success  # -Y = right
         side_y = z_success   # Z = up
+        side_x_keyframes = -y_keyframes
+        side_y_keyframes = z_keyframes
     else:
         side_x = x_success   # X = right
         side_y = -y_success  # -Y = up (since Y points down)
+        side_x_keyframes = x_keyframes
+        side_y_keyframes = -y_keyframes
     
-    ax4.plot(side_x, side_y, 'b-', linewidth=2, alpha=0.7)
+    if keyframe_segments:
+        # Draw straight line segments between keyframes
+        ax4.plot(side_x_keyframes, side_y_keyframes, 'b-', linewidth=2.5, 
+                 alpha=0.9, zorder=3, label='Keyframe Segments')
+        
+        # Show all points as faint trail
+        if show_all_points and len(side_x) > len(side_x_keyframes):
+            ax4.plot(side_x, side_y, 'c-', linewidth=0.8, alpha=0.3, zorder=1)
+            ax4.scatter(side_x, side_y, c='cyan', s=5, alpha=0.2, zorder=1)
+    else:
+        ax4.plot(side_x, side_y, 'b-', linewidth=2, alpha=0.7)
+    
+    # Mark keyframes with distinct markers
+    ax4.scatter(side_x_keyframes, side_y_keyframes,
+               c='orange', s=100, marker='D', label='Keyframes',
+               edgecolors='black', linewidths=1.5, zorder=6)
+    
     ax4.scatter(side_x[0], side_y[0], c='green', s=150, marker='o',
                label='Start', edgecolors='black', linewidths=2, zorder=5)
     ax4.scatter(side_x[-1], side_y[-1], c='red', s=150, marker='X',
@@ -629,18 +713,35 @@ def plot_trajectory_full(
     # =========================================================================
     # Add Statistics Text Box
     # =========================================================================
+    
+    # Calculate keyframe segment distance (straight line between keyframes)
+    keyframe_distance = 0.0
+    if len(x_keyframes) > 1:
+        kf_distances = np.sqrt(
+            np.diff(x_keyframes)**2 + 
+            np.diff(y_keyframes)**2 + 
+            np.diff(z_keyframes)**2
+        )
+        keyframe_distance = np.sum(kf_distances)
+    
+    plot_mode = "Keyframe Segments" if keyframe_segments else "Continuous"
+    
     stats_text = (
         f"STATISTICS\n"
         f"{'─'*20}\n"
         f"Successful: {num_success}/{len(success)} ({100*num_success/len(success):.0f}%)\n"
         f"Failed: {num_failed}\n"
+        f"Keyframes: {len(keyframe_indices)}\n"
         f"{'─'*20}\n"
         f"Position Range:\n"
         f"  X: {x_success.min():.2f} to {x_success.max():.2f}\n"
         f"  Y: {y_success.min():.2f} to {y_success.max():.2f}\n"
         f"  Z: {z_success.min():.2f} to {z_success.max():.2f}\n"
         f"{'─'*20}\n"
-        f"Total distance: {total_distance:.2f} units\n"
+        f"Keyframe distance: {keyframe_distance:.2f} units\n"
+        f"All-points distance: {total_distance:.2f} units\n"
+        f"{'─'*20}\n"
+        f"Plot mode: {plot_mode}\n"
         f"Convention: {convention}"
     )
     
@@ -656,6 +757,415 @@ def plot_trajectory_full(
         save_path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(save_path, dpi=300, bbox_inches='tight')
         logger.info(f"Saved trajectory plot to {save_path}")
+    
+    if show:
+        plt.show()
+    
+    return fig
+
+
+def plot_movement_directions(
+    trajectory_data: List[dict],
+    robotics_axes: bool = False,
+    title: str = "Movement Direction Analysis",
+    save_path: Optional[str] = None,
+    show: bool = False,
+    figsize: Tuple[int, int] = (16, 10)
+) -> Figure:
+    """
+    Plot movement direction (delta) per keyframe for debugging.
+    
+    Shows three subplots:
+    - Forward/Backward movement over time
+    - Left/Right movement over time  
+    - Up/Down movement over time
+    
+    This makes it easy to see WHERE the trajectory estimation went wrong.
+    
+    Args:
+        trajectory_data: List of dicts with 'frame_index', 'x', 'y', 'z', 'success', 'is_keyframe'
+        robotics_axes: If True, use robotics convention
+        title: Plot title
+        save_path: If provided, save plot to this path
+        show: If True, display the plot
+        figsize: Figure size in inches
+        
+    Returns:
+        matplotlib Figure object
+    """
+    if len(trajectory_data) < 2:
+        logger.warning("Not enough trajectory data for direction plot")
+        fig, ax = plt.subplots(figsize=figsize)
+        ax.text(0.5, 0.5, "Not enough data", ha='center', va='center',
+                transform=ax.transAxes, fontsize=14)
+        return fig
+    
+    # Extract data
+    frames = np.array([d['frame_index'] for d in trajectory_data])
+    x_coords = np.array([d['x'] for d in trajectory_data])
+    y_coords = np.array([d['y'] for d in trajectory_data])
+    z_coords = np.array([d['z'] for d in trajectory_data])
+    success = np.array([d['success'] for d in trajectory_data])
+    is_keyframe = np.array([d.get('is_keyframe', False) for d in trajectory_data])
+    
+    # Compute deltas (movement between consecutive points)
+    dx = np.diff(x_coords)
+    dy = np.diff(y_coords)
+    dz = np.diff(z_coords)
+    delta_frames = frames[1:]  # Frame index for each delta
+    
+    # Get keyframe indices for highlighting
+    keyframe_indices = np.where(is_keyframe[1:])[0]  # Offset by 1 for diff
+    
+    # Define direction labels based on convention
+    if robotics_axes:
+        # Robotics: X=forward, Y=left, Z=up
+        forward_backward = dx      # +X = forward
+        left_right = -dy           # -Y = right (Y is left)
+        up_down = dz               # +Z = up
+        fb_label = "Forward (+) / Backward (-)"
+        lr_label = "Right (+) / Left (-)"
+        ud_label = "Up (+) / Down (-)"
+        convention = "Robotics (X=fwd, Y=left, Z=up)"
+    else:
+        # OpenCV: X=right, Y=down, Z=forward
+        forward_backward = dz      # +Z = forward
+        left_right = dx            # +X = right
+        up_down = -dy              # -Y = up (Y is down)
+        fb_label = "Forward (+) / Backward (-)"
+        lr_label = "Right (+) / Left (-)"
+        ud_label = "Up (+) / Down (-)"
+        convention = "OpenCV (X=right, Y=down, Z=fwd)"
+    
+    # Create figure with 4 subplots
+    fig, axes = plt.subplots(4, 1, figsize=figsize, sharex=True)
+    
+    # Color setup
+    colors = {
+        'forward': '#2ecc71',   # Green for forward
+        'backward': '#e74c3c',  # Red for backward
+        'right': '#3498db',     # Blue for right
+        'left': '#9b59b6',      # Purple for left
+        'up': '#f39c12',        # Orange for up
+        'down': '#1abc9c',      # Teal for down
+    }
+    
+    # =========================================================================
+    # SUBPLOT 1: Forward/Backward Movement
+    # =========================================================================
+    ax1 = axes[0]
+    
+    # Create bar colors based on direction
+    fb_colors = [colors['forward'] if v >= 0 else colors['backward'] for v in forward_backward]
+    
+    ax1.bar(delta_frames, forward_backward, color=fb_colors, alpha=0.7, width=1.0, edgecolor='none')
+    ax1.axhline(y=0, color='black', linestyle='-', linewidth=1)
+    
+    # Mark keyframes
+    if len(keyframe_indices) > 0:
+        kf_frames = delta_frames[keyframe_indices]
+        kf_values = forward_backward[keyframe_indices]
+        ax1.scatter(kf_frames, kf_values, c='black', s=50, marker='|', zorder=5, label='Keyframes')
+        
+        # Add vertical lines at keyframes
+        for kf in kf_frames:
+            ax1.axvline(x=kf, color='gray', linestyle='--', alpha=0.3, linewidth=0.5)
+    
+    ax1.set_ylabel(fb_label, fontsize=10, fontweight='bold')
+    ax1.set_title(f'{title}\n{convention}', fontsize=12, fontweight='bold')
+    ax1.grid(True, alpha=0.3, axis='y')
+    ax1.legend(loc='upper right')
+    
+    # Add cumulative line
+    ax1_twin = ax1.twinx()
+    cumsum_fb = np.cumsum(forward_backward)
+    ax1_twin.plot(delta_frames, cumsum_fb, 'k-', linewidth=2, alpha=0.5, label='Cumulative')
+    ax1_twin.set_ylabel('Cumulative', fontsize=9, alpha=0.7)
+    
+    # =========================================================================
+    # SUBPLOT 2: Left/Right Movement
+    # =========================================================================
+    ax2 = axes[1]
+    
+    lr_colors = [colors['right'] if v >= 0 else colors['left'] for v in left_right]
+    
+    ax2.bar(delta_frames, left_right, color=lr_colors, alpha=0.7, width=1.0, edgecolor='none')
+    ax2.axhline(y=0, color='black', linestyle='-', linewidth=1)
+    
+    # Mark keyframes
+    if len(keyframe_indices) > 0:
+        kf_values = left_right[keyframe_indices]
+        ax2.scatter(kf_frames, kf_values, c='black', s=50, marker='|', zorder=5)
+        for kf in kf_frames:
+            ax2.axvline(x=kf, color='gray', linestyle='--', alpha=0.3, linewidth=0.5)
+    
+    ax2.set_ylabel(lr_label, fontsize=10, fontweight='bold')
+    ax2.grid(True, alpha=0.3, axis='y')
+    
+    # Cumulative
+    ax2_twin = ax2.twinx()
+    cumsum_lr = np.cumsum(left_right)
+    ax2_twin.plot(delta_frames, cumsum_lr, 'k-', linewidth=2, alpha=0.5)
+    ax2_twin.set_ylabel('Cumulative', fontsize=9, alpha=0.7)
+    
+    # =========================================================================
+    # SUBPLOT 3: Up/Down Movement
+    # =========================================================================
+    ax3 = axes[2]
+    
+    ud_colors = [colors['up'] if v >= 0 else colors['down'] for v in up_down]
+    
+    ax3.bar(delta_frames, up_down, color=ud_colors, alpha=0.7, width=1.0, edgecolor='none')
+    ax3.axhline(y=0, color='black', linestyle='-', linewidth=1)
+    
+    # Mark keyframes
+    if len(keyframe_indices) > 0:
+        kf_values = up_down[keyframe_indices]
+        ax3.scatter(kf_frames, kf_values, c='black', s=50, marker='|', zorder=5)
+        for kf in kf_frames:
+            ax3.axvline(x=kf, color='gray', linestyle='--', alpha=0.3, linewidth=0.5)
+    
+    ax3.set_ylabel(ud_label, fontsize=10, fontweight='bold')
+    ax3.grid(True, alpha=0.3, axis='y')
+    
+    # Cumulative
+    ax3_twin = ax3.twinx()
+    cumsum_ud = np.cumsum(up_down)
+    ax3_twin.plot(delta_frames, cumsum_ud, 'k-', linewidth=2, alpha=0.5)
+    ax3_twin.set_ylabel('Cumulative', fontsize=9, alpha=0.7)
+    
+    # =========================================================================
+    # SUBPLOT 4: Movement Magnitude (total movement per frame)
+    # =========================================================================
+    ax4 = axes[3]
+    
+    magnitude = np.sqrt(dx**2 + dy**2 + dz**2)
+    
+    ax4.fill_between(delta_frames, 0, magnitude, alpha=0.5, color='#34495e')
+    ax4.plot(delta_frames, magnitude, color='#2c3e50', linewidth=1)
+    
+    # Mark keyframes
+    if len(keyframe_indices) > 0:
+        kf_values = magnitude[keyframe_indices]
+        ax4.scatter(kf_frames, kf_values, c='red', s=80, marker='v', zorder=5, label='Keyframes')
+        for kf in kf_frames:
+            ax4.axvline(x=kf, color='gray', linestyle='--', alpha=0.3, linewidth=0.5)
+    
+    ax4.set_ylabel('Movement Magnitude', fontsize=10, fontweight='bold')
+    ax4.set_xlabel('Frame Number', fontsize=11, fontweight='bold')
+    ax4.grid(True, alpha=0.3, axis='y')
+    ax4.legend(loc='upper right')
+    
+    # =========================================================================
+    # Add Statistics Box
+    # =========================================================================
+    total_forward = np.sum(forward_backward[forward_backward > 0])
+    total_backward = np.abs(np.sum(forward_backward[forward_backward < 0]))
+    total_right = np.sum(left_right[left_right > 0])
+    total_left = np.abs(np.sum(left_right[left_right < 0]))
+    total_up = np.sum(up_down[up_down > 0])
+    total_down = np.abs(np.sum(up_down[up_down < 0]))
+    
+    stats_text = (
+        f"MOVEMENT SUMMARY\n"
+        f"{'─'*25}\n"
+        f"Forward:  {total_forward:>8.2f}\n"
+        f"Backward: {total_backward:>8.2f}\n"
+        f"Net F/B:  {total_forward - total_backward:>+8.2f}\n"
+        f"{'─'*25}\n"
+        f"Right:    {total_right:>8.2f}\n"
+        f"Left:     {total_left:>8.2f}\n"
+        f"Net R/L:  {total_right - total_left:>+8.2f}\n"
+        f"{'─'*25}\n"
+        f"Up:       {total_up:>8.2f}\n"
+        f"Down:     {total_down:>8.2f}\n"
+        f"Net U/D:  {total_up - total_down:>+8.2f}\n"
+        f"{'─'*25}\n"
+        f"Keyframes: {len(keyframe_indices)}"
+    )
+    
+    fig.text(0.02, 0.5, stats_text, fontsize=9, fontfamily='monospace',
+             verticalalignment='center',
+             bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.9))
+    
+    plt.tight_layout(rect=[0.12, 0, 1, 1])
+    
+    if save_path:
+        save_path = Path(save_path)
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save_path, dpi=300, bbox_inches='tight')
+        logger.info(f"Saved movement direction plot to {save_path}")
+    
+    if show:
+        plt.show()
+    
+    return fig
+
+
+def plot_keyframe_movements(
+    trajectory_data: List[dict],
+    robotics_axes: bool = False,
+    title: str = "Keyframe Movement Analysis",
+    save_path: Optional[str] = None,
+    show: bool = False,
+    figsize: Tuple[int, int] = (14, 8)
+) -> Figure:
+    """
+    Plot movement between keyframes only (cleaner view for debugging).
+    
+    Shows movement direction at each keyframe transition with clear labels.
+    
+    Args:
+        trajectory_data: List of dicts with trajectory info
+        robotics_axes: If True, use robotics convention
+        title: Plot title
+        save_path: If provided, save plot to this path
+        show: If True, display the plot
+        figsize: Figure size in inches
+        
+    Returns:
+        matplotlib Figure object
+    """
+    if len(trajectory_data) < 2:
+        logger.warning("Not enough trajectory data")
+        fig, ax = plt.subplots(figsize=figsize)
+        ax.text(0.5, 0.5, "Not enough data", ha='center', va='center',
+                transform=ax.transAxes, fontsize=14)
+        return fig
+    
+    # Extract data
+    frames = np.array([d['frame_index'] for d in trajectory_data])
+    x_coords = np.array([d['x'] for d in trajectory_data])
+    y_coords = np.array([d['y'] for d in trajectory_data])
+    z_coords = np.array([d['z'] for d in trajectory_data])
+    is_keyframe = np.array([d.get('is_keyframe', False) for d in trajectory_data])
+    
+    # Get keyframe indices
+    keyframe_mask = is_keyframe
+    if not np.any(keyframe_mask):
+        # If no keyframes marked, sample at regular intervals
+        interval = max(1, len(frames) // 20)
+        keyframe_mask = np.zeros(len(frames), dtype=bool)
+        keyframe_mask[::interval] = True
+        keyframe_mask[-1] = True
+    
+    kf_indices = np.where(keyframe_mask)[0]
+    
+    if len(kf_indices) < 2:
+        logger.warning("Not enough keyframes")
+        fig, ax = plt.subplots(figsize=figsize)
+        ax.text(0.5, 0.5, "Not enough keyframes", ha='center', va='center',
+                transform=ax.transAxes, fontsize=14)
+        return fig
+    
+    # Compute movements between consecutive keyframes
+    kf_frames = frames[kf_indices]
+    kf_x = x_coords[kf_indices]
+    kf_y = y_coords[kf_indices]
+    kf_z = z_coords[kf_indices]
+    
+    # Deltas between keyframes
+    dx = np.diff(kf_x)
+    dy = np.diff(kf_y)
+    dz = np.diff(kf_z)
+    kf_mid_frames = (kf_frames[:-1] + kf_frames[1:]) / 2  # Midpoint for bar position
+    
+    # Define directions based on convention
+    if robotics_axes:
+        forward_backward = dx
+        left_right = -dy
+        up_down = dz
+        convention = "Robotics"
+    else:
+        forward_backward = dz
+        left_right = dx
+        up_down = -dy
+        convention = "OpenCV"
+    
+    # Create figure
+    fig, axes = plt.subplots(3, 1, figsize=figsize, sharex=True)
+    
+    bar_width = (kf_frames[-1] - kf_frames[0]) / (len(kf_frames) * 2)
+    
+    # Colors
+    colors_fb = ['#2ecc71' if v >= 0 else '#e74c3c' for v in forward_backward]
+    colors_lr = ['#3498db' if v >= 0 else '#9b59b6' for v in left_right]
+    colors_ud = ['#f39c12' if v >= 0 else '#1abc9c' for v in up_down]
+    
+    # Subplot 1: Forward/Backward
+    ax1 = axes[0]
+    bars1 = ax1.bar(kf_mid_frames, forward_backward, width=bar_width, color=colors_fb, 
+                    edgecolor='black', linewidth=0.5, alpha=0.8)
+    ax1.axhline(y=0, color='black', linewidth=1)
+    ax1.set_ylabel('Forward/Backward', fontweight='bold')
+    ax1.grid(True, alpha=0.3, axis='y')
+    
+    # Add value labels
+    for bar, val in zip(bars1, forward_backward):
+        height = bar.get_height()
+        label = f'{val:+.2f}'
+        y_pos = height + 0.02 * max(abs(forward_backward)) if height >= 0 else height - 0.05 * max(abs(forward_backward))
+        ax1.text(bar.get_x() + bar.get_width()/2, y_pos, label, 
+                ha='center', va='bottom' if height >= 0 else 'top', fontsize=8, rotation=45)
+    
+    # Subplot 2: Left/Right
+    ax2 = axes[1]
+    bars2 = ax2.bar(kf_mid_frames, left_right, width=bar_width, color=colors_lr,
+                    edgecolor='black', linewidth=0.5, alpha=0.8)
+    ax2.axhline(y=0, color='black', linewidth=1)
+    ax2.set_ylabel('Left/Right', fontweight='bold')
+    ax2.grid(True, alpha=0.3, axis='y')
+    
+    for bar, val in zip(bars2, left_right):
+        height = bar.get_height()
+        label = f'{val:+.2f}'
+        y_pos = height + 0.02 * max(abs(left_right)) if height >= 0 else height - 0.05 * max(abs(left_right))
+        ax2.text(bar.get_x() + bar.get_width()/2, y_pos, label,
+                ha='center', va='bottom' if height >= 0 else 'top', fontsize=8, rotation=45)
+    
+    # Subplot 3: Up/Down
+    ax3 = axes[2]
+    bars3 = ax3.bar(kf_mid_frames, up_down, width=bar_width, color=colors_ud,
+                    edgecolor='black', linewidth=0.5, alpha=0.8)
+    ax3.axhline(y=0, color='black', linewidth=1)
+    ax3.set_ylabel('Up/Down', fontweight='bold')
+    ax3.set_xlabel('Frame Number', fontweight='bold')
+    ax3.grid(True, alpha=0.3, axis='y')
+    
+    for bar, val in zip(bars3, up_down):
+        height = bar.get_height()
+        label = f'{val:+.2f}'
+        y_pos = height + 0.02 * max(abs(up_down)) if height >= 0 else height - 0.05 * max(abs(up_down))
+        ax3.text(bar.get_x() + bar.get_width()/2, y_pos, label,
+                ha='center', va='bottom' if height >= 0 else 'top', fontsize=8, rotation=45)
+    
+    # Mark keyframe positions on x-axis
+    for kf in kf_frames:
+        for ax in axes:
+            ax.axvline(x=kf, color='gray', linestyle=':', alpha=0.5, linewidth=0.5)
+    
+    # Title
+    fig.suptitle(f'{title} ({convention} convention)\n'
+                 f'{len(kf_indices)} keyframes, {len(frames)} total frames',
+                 fontsize=12, fontweight='bold')
+    
+    # Summary stats
+    net_fb = np.sum(forward_backward)
+    net_lr = np.sum(left_right)
+    net_ud = np.sum(up_down)
+    
+    summary = (f"Net movement: Forward/Back={net_fb:+.2f}, "
+               f"Left/Right={net_lr:+.2f}, Up/Down={net_ud:+.2f}")
+    fig.text(0.5, 0.02, summary, ha='center', fontsize=10, 
+             bbox=dict(boxstyle='round', facecolor='lightyellow', alpha=0.8))
+    
+    plt.tight_layout(rect=[0, 0.05, 1, 0.95])
+    
+    if save_path:
+        save_path = Path(save_path)
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save_path, dpi=300, bbox_inches='tight')
+        logger.info(f"Saved keyframe movement plot to {save_path}")
     
     if show:
         plt.show()
