@@ -578,7 +578,7 @@ Statistics:
 """
     
     if output_path:
-        Path(output_path).write_text(summary)
+        Path(output_path).write_text(summary, encoding='utf-8')
         logger.info(f"Saved results summary to: {output_path}")
     
     return summary

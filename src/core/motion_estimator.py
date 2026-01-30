@@ -183,12 +183,66 @@ class MotionEstimator:
         
         # Recover pose (R and t) from Essential matrix
         # Note: cv2.recoverPose returns pose in OpenCV coordinate system
+        # OpenCV convention: X-right, Y-down, Z-forward (camera looking along +Z)
         num_points, R_opencv, t_opencv, pose_mask = cv2.recoverPose(
             E, points1, points2, K, mask=mask
         )
         
         logger.info(
             f"Recovered pose with {num_points} points passing cheirality check"
+        )
+        
+        # Handle case where cheirality check fails (common with handheld/similar viewpoints)
+        if num_points < 10:
+            logger.warning(
+                f"Low cheirality count ({num_points}). This may indicate:\n"
+                f"  - Images taken from very similar viewpoints\n"
+                f"  - Mostly rotation with little translation\n"
+                f"  - Incorrect camera calibration\n"
+                f"  Using decomposition fallback..."
+            )
+            
+            # Decompose Essential matrix to get all 4 possible solutions
+            R1, R2, t_decomp = cv2.decomposeEssentialMat(E)
+            
+            # Try all 4 combinations and pick the one with smallest rotation angle
+            # (for handheld cameras, rotation should be small)
+            solutions = [
+                (R1, t_decomp),
+                (R1, -t_decomp),
+                (R2, t_decomp),
+                (R2, -t_decomp)
+            ]
+            
+            best_R = R_opencv
+            best_t = t_opencv
+            min_rotation_angle = float('inf')
+            
+            for R_test, t_test in solutions:
+                # Calculate rotation angle from identity
+                angle = np.arccos(np.clip((np.trace(R_test) - 1) / 2, -1, 1))
+                angle_deg = np.rad2deg(angle)
+                
+                # Prefer solutions with smaller rotation (more likely for handheld)
+                if angle_deg < min_rotation_angle:
+                    min_rotation_angle = angle_deg
+                    best_R = R_test
+                    best_t = t_test
+            
+            R_opencv = best_R
+            t_opencv = best_t
+            logger.info(f"Selected solution with rotation angle: {min_rotation_angle:.2f} deg")
+        
+        # Get Euler angles directly from OpenCV rotation matrix
+        # This is camera-centric and more intuitive for debugging
+        roll_cv, pitch_cv, yaw_cv = self._rotation_matrix_to_euler_angles(R_opencv)
+        
+        # Log OpenCV convention values (these are what you'd expect intuitively)
+        logger.info(
+            f"OpenCV convention (camera-centric):\n"
+            f"  Translation: [{t_opencv[0, 0]:.4f}, {t_opencv[1, 0]:.4f}, {t_opencv[2, 0]:.4f}]\n"
+            f"  Rotation (deg): [roll={np.rad2deg(roll_cv):.2f}, "
+            f"pitch={np.rad2deg(pitch_cv):.2f}, yaw={np.rad2deg(yaw_cv):.2f}]"
         )
         
         # Transform from OpenCV coordinate system to standard robotics convention
@@ -201,9 +255,9 @@ class MotionEstimator:
         t = R_transform @ t_opencv
         
         # Check for near-zero motion (handles identical images case)
-        # If rotation is very close to identity and translation is very small, treat as no motion
-        rotation_angle = np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))
-        translation_magnitude = np.linalg.norm(t)
+        # Use OpenCV rotation for this check (more reliable)
+        rotation_angle = np.arccos(np.clip((np.trace(R_opencv) - 1) / 2, -1, 1))
+        translation_magnitude = np.linalg.norm(t_opencv)
         
         # Thresholds: 0.1 degrees rotation and 0.001 relative translation
         rotation_threshold = np.deg2rad(0.1)  # ~0.1 degrees
@@ -215,29 +269,39 @@ class MotionEstimator:
                 f"translation: {translation_magnitude:.6f}). Returning identity pose."
             )
             R = np.eye(3)
+            R_opencv = np.eye(3)
             t = np.zeros((3, 1))
+            t_opencv = np.zeros((3, 1))
+            roll_cv, pitch_cv, yaw_cv = 0.0, 0.0, 0.0
         
-        # Convert rotation matrix to Euler angles
+        # Convert robotics rotation matrix to Euler angles
         roll, pitch, yaw = self._rotation_matrix_to_euler_angles(R)
         
-        # Create result
+        # Create result with BOTH conventions for debugging
         result = {
-            'translation': t.flatten(),  # 3D vector
-            'rotation': np.array([roll, pitch, yaw]),  # Euler angles in radians
-            'rotation_matrix': R,  # 3x3 matrix
-            'essential_matrix': E,  # 3x3 matrix
+            # Robotics convention (X-forward, Y-left, Z-up)
+            'translation': t.flatten(),
+            'rotation': np.array([roll, pitch, yaw]),
+            'rotation_matrix': R,
+            # OpenCV convention (X-right, Y-down, Z-forward) - more intuitive for debugging
+            'translation_opencv': t_opencv.flatten(),
+            'rotation_opencv': np.array([roll_cv, pitch_cv, yaw_cv]),
+            'rotation_matrix_opencv': R_opencv,
+            # Metadata
+            'essential_matrix': E,
             'num_inliers': num_inliers,
             'num_pose_inliers': num_points,
             'success': True,
-            'scale_ambiguous': True,  # Monocular vision has scale ambiguity
+            'scale_ambiguous': True,
             'K': K
         }
         
         logger.info(
             f"Motion estimation successful:\n"
-            f"  Translation: [{t[0, 0]:.4f}, {t[1, 0]:.4f}, {t[2, 0]:.4f}]\n"
-            f"  Rotation (deg): [roll={np.rad2deg(roll):.2f}, "
-            f"pitch={np.rad2deg(pitch):.2f}, yaw={np.rad2deg(yaw):.2f}]"
+            f"  OpenCV (camera): t=[{t_opencv[0, 0]:.4f}, {t_opencv[1, 0]:.4f}, {t_opencv[2, 0]:.4f}] "
+            f"R=[{np.rad2deg(roll_cv):.2f}, {np.rad2deg(pitch_cv):.2f}, {np.rad2deg(yaw_cv):.2f}] deg\n"
+            f"  Robotics:        t=[{t[0, 0]:.4f}, {t[1, 0]:.4f}, {t[2, 0]:.4f}] "
+            f"R=[{np.rad2deg(roll):.2f}, {np.rad2deg(pitch):.2f}, {np.rad2deg(yaw):.2f}] deg"
         )
         
         return result

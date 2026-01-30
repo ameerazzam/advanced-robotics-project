@@ -181,37 +181,53 @@ def main():
         if result['success']:
             # Print results
             print("\n" + "=" * 70)
-            print("RESULTS")
+            print("RESULTS - 6DoF POSE ESTIMATION")
             print("=" * 70)
             
+            # Get OpenCV convention values (camera-centric, more intuitive)
+            t_cv = result.get('translation_opencv', result['translation'])
+            r_cv = result.get('rotation_opencv', result['rotation'])
+            
+            # Get robotics convention values
             translation = result['translation']
             rotation = result['rotation']
             
-            print("\nTranslation (relative scale):")
-            print(f"  X: {translation[0]:10.6f}")
-            print(f"  Y: {translation[1]:10.6f}")
-            print(f"  Z: {translation[2]:10.6f}")
+            print("\n--- OpenCV Convention (Camera-Centric) ---")
+            print("    X-right, Y-down, Z-forward")
+            print(f"\nTranslation (unit direction):")
+            print(f"  X (right):   {t_cv[0]:10.6f}")
+            print(f"  Y (down):    {t_cv[1]:10.6f}")
+            print(f"  Z (forward): {t_cv[2]:10.6f}")
             
-            print("\nRotation (radians):")
-            print(f"  Roll:  {rotation[0]:10.6f}")
-            print(f"  Pitch: {rotation[1]:10.6f}")
-            print(f"  Yaw:   {rotation[2]:10.6f}")
+            print(f"\nRotation (degrees):")
+            print(f"  Roll:  {np.rad2deg(r_cv[0]):10.2f} deg")
+            print(f"  Pitch: {np.rad2deg(r_cv[1]):10.2f} deg")
+            print(f"  Yaw:   {np.rad2deg(r_cv[2]):10.2f} deg")
             
-            print("\nRotation (degrees):")
-            print(f"  Roll:  {np.rad2deg(rotation[0]):10.2f}°")
-            print(f"  Pitch: {np.rad2deg(rotation[1]):10.2f}°")
-            print(f"  Yaw:   {np.rad2deg(rotation[2]):10.2f}°")
+            print("\n--- Robotics Convention ---")
+            print("    X-forward, Y-left, Z-up")
+            print(f"\nTranslation (unit direction):")
+            print(f"  X (forward): {translation[0]:10.6f}")
+            print(f"  Y (left):    {translation[1]:10.6f}")
+            print(f"  Z (up):      {translation[2]:10.6f}")
             
-            print("\nStatistics:")
+            print(f"\nRotation (degrees):")
+            print(f"  Roll:  {np.rad2deg(rotation[0]):10.2f} deg")
+            print(f"  Pitch: {np.rad2deg(rotation[1]):10.2f} deg")
+            print(f"  Yaw:   {np.rad2deg(rotation[2]):10.2f} deg")
+            
+            print("\n--- Statistics ---")
             print(f"  Features in image 1: {result['pipeline_info']['num_features_img1']}")
             print(f"  Features in image 2: {result['pipeline_info']['num_features_img2']}")
             print(f"  Total matches: {result['pipeline_info']['num_matches']}")
             print(f"  Inliers: {result['num_inliers']}")
+            print(f"  Pose inliers: {result.get('num_pose_inliers', 'N/A')}")
             print(f"  Confidence: {result.get('confidence', 0):.2%}")
             
             print("\n" + "=" * 70)
-            print("Note: Monocular vision has scale ambiguity.")
-            print("      Translation magnitude is relative, not absolute.")
+            print("NOTE: Translation is a UNIT VECTOR (direction only).")
+            print("      Scale is unknown in monocular vision.")
+            print("      Use OpenCV convention for intuitive camera motion.")
             print("=" * 70 + "\n")
             
             # Visualize results
